@@ -1,5 +1,5 @@
 /* VeriTrip service worker — precaches the app shell, pdf.js and the offline OCR engine + eng/fra models. */
-const VERSION = "456-0e9fa607ef";
+const VERSION = "457-c969381dfc";
 const CACHE = 'veritrip-' + VERSION;
 const PRECACHE = [
  "./",

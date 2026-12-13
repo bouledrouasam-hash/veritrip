@@ -542,6 +542,15 @@ label.row{cursor:pointer}
 .photos .ph.add{cursor:pointer}.photos .ph.add svg{width:26px;height:26px}
 .sigprev{height:34px;max-width:120px;object-fit:contain;filter:none}
 [data-theme=dark] .sigprev{background:#fff;border-radius:6px;padding:2px}
+#vch{position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center}
+#vch .vc-card{background:var(--bg);width:100%;max-width:640px;max-height:94vh;overflow:auto;border-radius:16px 16px 0 0;padding:0 16px calc(24px + env(safe-area-inset-bottom))}
+#vch .vc-h{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;justify-content:space-between;padding:12px 0 8px}
+#vch .vc-h .tt{font-weight:600;font-size:17px}
+#vch .vc-badge{font-size:12px;color:var(--label2);margin:0 0 10px;line-height:1.4}
+#vch textarea{min-height:130px;resize:vertical;line-height:1.4}
+#vch .vc-sig{display:flex;align-items:center;gap:12px;padding:10px 16px}
+#vch .vc-sig img{height:48px;max-width:160px;background:#fff;border-radius:6px;border:1px solid rgba(0,0,0,.1)}
+textarea.ed-note{min-height:96px;line-height:1.4;resize:vertical;width:100%}
 #sigpad{position:fixed;inset:0;z-index:400;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center}
 #sigpad .sp-card{background:var(--bg);width:100%;max-width:640px;border-radius:16px 16px 0 0;padding:8px 16px calc(20px + env(safe-area-inset-bottom))}
 #sigpad .sp-h{display:flex;align-items:center;justify-content:space-between;min-height:48px}
@@ -1804,7 +1813,7 @@ const uid = p => p + '-' + Date.now().toString(36).toUpperCase() + Math.random()
 const addDays = P.addDays, daysBetween = P.daysBetween;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-const APP_VERSION = '4.5.6';
+const APP_VERSION = '4.5.7';
 const LIB = Object.assign({
   tess: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
   pdf: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
@@ -2787,10 +2796,12 @@ function openExpenseEditor(x, opt = {}) {
       <div class="field"><label>Method</label><select id="ed-pay">${payOpts(x.paymentMethod)}</select></div>
       <div class="row" id="ed-claimrow" style="padding:10px 16px;display:none"><div class="seg" style="flex:1" id="ed-claim"><button data-c="0" class="${x.claim ? '' : 'on'}">Personal · Living expense</button><button data-c="1" class="${x.claim ? 'on' : ''}">Claim from company</button></div></div></div>
     <div class="group" style="margin-top:14px">
-      <div class="field"><label>Note</label><input id="ed-desc" value="${esc(x.description || '')}" placeholder="What was it for?"></div>
+      <div class="field stack"><label>Note / audit comment <span class="muted">— what it was, for whom, why (the auditor reads this)</span></label><textarea id="ed-desc" rows="4" class="ed-note" placeholder="e.g. Taxi airport → hotel for site visit, paid cash, driver had no receipt book">${esc(x.description || '')}</textarea></div>
       <div class="field"><label>Reference</label><input id="ed-ref" value="${esc(x.refCode || '')}" placeholder="Receipt / invoice no."></div></div>
     <div class="ghead">Bills &amp; invoices</div>
     ${attsHTML(edAttsInit, 'ed-atts')}
+    <button type="button" class="btn tinted" id="ed-voucher" style="margin-top:10px">${icon('doc', 's')} Create expense voucher (no bill)</button>
+    <div class="foot">No receipt from the vendor? Make a self-declared expense voucher (PDF, optional signature) and attach it here.</div>
     <div class="bk-up" id="ed-attbox" style="margin-top:10px"><div class="bk-up-t">${icon('doc', 's')} ${opt.preview || edAttsInit.length ? 'Add another bill or invoice' : 'Attach bills or invoices'}</div><div class="muted small" style="margin:2px 0 10px">Camera, photos or PDF — add as many as you need${opt.preview ? ' (the scanned receipt above is kept)' : ''}</div>${fileChips(false)}<div class="bk-prog hidden" data-prog><div class="spinner sm"></div><span data-msg>Adding…</span></div></div>
     ${ex && ex.text ? `<details class="raw"><summary>Show recognised text</summary><pre>${esc(ex.text.slice(0, 5000))}</pre></details>` : ''}
     ${!opt.isNew ? `<div class="group" style="margin-top:24px"><button class="row tap has-icon" id="ed-dup"><span class="ico" style="background:#007aff">${icon('plus')}</span><span class="body"><div class="t" style="color:var(--blue)">Duplicate expense</div><div class="st">Same details, today's date, no bills</div></span></button><button class="row tap has-icon" id="ed-del"><span class="ico" style="background:#ff3b30">${icon('trash')}</span><span class="body"><div class="t" style="color:var(--red)">Delete expense</div></span></button></div>` : ''}
@@ -2827,6 +2838,7 @@ function openExpenseEditor(x, opt = {}) {
       $$('#ed-who button', b).forEach(btn => btn.onclick = () => { paidBy = btn.dataset.p; $$('#ed-who button', b).forEach(z => z.classList.toggle('on', z === btn)); pay.value = paidBy === 'me' ? 'Cash' : 'Company Paid'; syncClaim(); fxc.upd(); });
       pay.onchange = () => { const p = PAY_CO.includes(pay.value) ? 'company' : 'me'; if (p !== paidBy) { paidBy = p; $$('#ed-who button', b).forEach(z => z.classList.toggle('on', z.dataset.p === p)); syncClaim(); fxc.upd(); } };
       updConv(); updTrip(); syncClaim();
+      const noteEl = $('#ed-desc', b); const growNote = () => { noteEl.style.height = 'auto'; noteEl.style.height = Math.min(420, Math.max(96, noteEl.scrollHeight + 2)) + 'px'; }; noteEl.addEventListener('input', growNote); setTimeout(growNote, 60);
       if (opt.tripReason && !tripTouched) why.textContent = opt.tripReason;
       $('#ed-prev', b) && ($('#ed-prev', b).onclick = () => { const vw = $('#viewer'); vw.innerHTML = `<button class="x">${icon('x')}</button><img src="${opt.preview}">`; vw.classList.add('show'); vw.querySelector('.x').onclick = () => vw.classList.remove('show'); });
       let saving = false;
@@ -2836,6 +2848,20 @@ function openExpenseEditor(x, opt = {}) {
         $$('#ed-atts [data-att-del]', b).forEach(btn => btn.onclick = () => { const a = edAttList()[+btn.dataset.attDel]; if (!a) return; if (a.legacy) { edLegacy = null; edLegacyRemoved = true; } else { edAtts.splice(edAtts.indexOf(a), 1); if (!a.fileRec) (edAtts._removed = edAtts._removed || []).push(a); } edDraw(); });
       };
       edBind();
+      $('#ed-voucher', b) && ($('#ed-voucher', b).onclick = () => {   /* v4.5.7 — expense voucher for an expense without a bill */
+        const a = parseAmt(); if (!(a > 0)) { amt.focus(); toast('Enter the amount first', 'warn'); return; }
+        if (!date.value) { toast('Enter the date first', 'warn'); return; }
+        const tr = isLocal() ? null : tripById(trip.value); const catK = $('#ed-cat', b).value;
+        const ctx = { amount: a, currency: cur.value, merchant: $('#ed-mer', b).value.trim(), date: date.value, local: isLocal(), trip: tr,
+          category: isLocal() ? livCat(localLivCat({ local: true, category: localCatKey(catK), merchant: $('#ed-mer', b).value, description: noteEl.value })).label : catOf(catK).label,
+          paidBy, method: pay.value, refCode: $('#ed-ref', b).value.trim(), note: noteEl.value.trim(), fx: Object.assign({ amount: a, currency: cur.value, date: date.value }, fxc.result(), paidVals()) };
+        openVoucherSheet(ctx, async (blob, name, comment) => {
+          let fr; try { fr = await quickFileRec(new File([blob], name, { type: 'application/pdf' })); } catch (err) { console.warn(err); fr = { blob, type: 'application/pdf', name }; }
+          edAtts.push(newAtt({ fileRec: fr }, 'Expense voucher · no bill')); edDraw();
+          if (comment && comment !== noteEl.value.trim()) { noteEl.value = comment; growNote(); }
+          toast(opt.isNew ? 'Voucher attached — tap Add to save' : 'Voucher attached — tap Save to keep it');
+        });
+      });
       if (edLegacy && x.hasFile) Files.get(x.id).then(r => { if (r && edLegacy) { if (r.type) edLegacy.type = r.type; if (!edLegacy.thumb && r.thumb && r.thumb.length < 200000) edLegacy.thumb = r.thumb; edDraw(); } });
       bindFileInputs($('#ed-attbox', b), async fs => { const box = $('#ed-attbox', b), pr = $('[data-prog]', box), msg = $('[data-msg]', box); pr.classList.remove('hidden');
         for (const [i, f] of fs.entries()) { msg.textContent = fs.length > 1 ? `Adding ${i + 1} of ${fs.length}…` : 'Adding…'; try { edAtts.push(newAtt({ fileRec: await quickFileRec(f) }, 'Bill / invoice')); } catch (err) { console.warn(err); toast('Could not add ' + (f.name || 'the file'), 'warn'); } }
@@ -3444,6 +3470,7 @@ window.__vtHandleBack = function () {
   try {
     if (document.body.classList.contains('printing')) { if (window.__vtPrintDone) window.__vtPrintDone(); else document.body.classList.remove('printing'); return true; }
     if (closeViewer()) return true;
+    const vc = document.getElementById('vch'); if (vc && !document.getElementById('sigpad')) { vc.remove(); return true; }
     const sp = document.getElementById('sigpad'); if (sp) { const c = sp.querySelector('#sp-cancel'); if (c) c.click(); else sp.remove(); return true; }
     if (sheetOpen()) { const l = $('#sheet-h [data-k=l]'); if (l && l.textContent.trim()) l.click(); else closeSheet(); return true; }
     const clickIf = sel => { const el = $(sel); if (el && el.offsetParent !== null) { el.click(); return true; } return false; };
@@ -4048,6 +4075,83 @@ function rateCtl(el, o, get, onUpd, rulesOn) {
   return { upd, rate: () => tmp.fxRate, result: () => { calc(); const r = {}; for (const k of FXKEYS) r[k] = tmp[k] == null ? (k === 'fxManual' ? false : null) : tmp[k]; if (manual) r.fxRate = r7(manual); return r; } };
 }
 /* Attachment list (invoice PDF, receipt, payment proof) stored in IndexedDB */
+/* v4.5.7 — helpers: name as typed (all-lowercase names get capitals), trip label unique when two trips share a city, FCFA label */
+const nameCase = n => { n = String(n || '').trim().replace(/\s+/g, ' '); return n.replace(/(^|[\s-])(\p{Ll})/gu, (m, a, c) => a + c.toUpperCase()); };   /* every word starts with a capital; the rest is kept as typed */
+function tripLabelU(t) {
+  if (!t) return 'No trip'; const n = tripName(t);
+  const same = db.trips.some(x => x !== t && tripName(x).toLowerCase() === n.toLowerCase()); if (!same) return n;
+  const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']; const a = String(t.startDate || ''), z = String(t.endDate || a);
+  const d = x => x.length >= 10 ? `${+x.slice(8, 10)} ${M[+x.slice(5, 7) - 1]}` : ''; return `${n} (${d(a)}${z && z !== a ? '–' + d(z) : ''} ${a.slice(0, 4)})`;
+}
+const curLbl = c => c === 'XOF' ? 'FCFA (XOF)' : c;
+/* v4.5.7 — Expense voucher / missing-receipt declaration: a self-declared voucher, never a vendor invoice. ctx comes from the open expense editor. */
+function openVoucherSheet(ctx, onDone) {
+  const s = db.settings; const B = base(); const v = finV(ctx.fx, ctx.amount, ctx.currency, ctx.date); const usd = econv(ctx.fx, ctx.amount, ctx.currency, 'USD');
+  const conv = [ctx.currency !== B && v != null ? fmt(v, B) : '', B !== 'USD' && ctx.currency !== 'USD' && usd != null ? fmt(usd, 'USD') : ''].filter(Boolean).join(' · ') || '—';
+  const section = ctx.local ? `Local · ${homeCountry()}` : ctx.trip ? `Trip ${tripLabelU(ctx.trip)} (${fmtRange(ctx.trip.startDate, ctx.trip.endDate)})` : 'No trip';
+  const ref = 'VCH-' + String(ctx.date).replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+  let sig = s.engineerSign || ''; let busy = false;
+  const o = document.createElement('div'); o.id = 'vch';
+  const ro = (l, val) => `<div class="field"><label>${esc(l)}</label><input value="${esc(val)}" readonly tabindex="-1" style="color:var(--label2)"></div>`;
+  const sigHtml = () => sig ? `<img src="${sig}" alt="Signature">` : '<span class="muted small">Not signed — a blank signature line is printed</span>';
+  o.innerHTML = `<div class="vc-card"><div class="vc-h"><button class="navbtn" id="vc-cancel">Cancel</button><div class="tt">Expense voucher</div><span style="width:56px"></span></div>
+    <div class="vc-badge">Missing-receipt declaration — a self-declared voucher signed by you, not a vendor tax invoice. It is attached to this expense like a bill and printed in the receipts PDF.</div>
+    <div class="group"><div class="field"><label>Paid to</label><input id="vc-mer" value="${esc(ctx.merchant)}" placeholder="Vendor / person paid"></div>
+      ${ro('Date', fmtD(ctx.date, { day: 'numeric', month: 'short', year: 'numeric' }))}${ro('Trip / section', section)}${ro('Category', ctx.category)}
+      ${ro('Amount', fmt(ctx.amount, ctx.currency))}${ro('Converted', conv)}${ro('Payment method', ctx.method || '—')}${ro('Paid by', ctx.paidBy === 'company' ? 'Company' : (nameCase(s.name) || 'Me'))}
+      <div class="field"><label>Voucher no.</label><input id="vc-ref" value="${esc(ref)}"></div></div>
+    <div class="ghead">Details &amp; explanation</div>
+    <div class="group"><div class="field stack"><label>What was bought, for whom, and why there is no vendor receipt</label><textarea id="vc-note" rows="6" placeholder="e.g. Taxi from airport to hotel for the site visit; paid cash; driver could not issue a receipt.">${esc(ctx.note)}</textarea></div></div>
+    <div class="group" style="margin-top:14px"><div class="vc-sig"><span id="vc-sigimg">${sigHtml()}</span><span style="flex:1"></span><button type="button" class="btn sm gray" id="vc-sign">${sig ? 'Re-sign' : 'Sign voucher'}</button></div></div>
+    <button class="btn" id="vc-go" style="margin-top:16px">${icon('doc', 's')} Generate &amp; attach PDF</button></div>`;
+  document.body.appendChild(o);
+  const close = () => o.remove();
+  o.addEventListener('click', e => { if (e.target === o) close(); });
+  $('#vc-cancel', o).onclick = close;
+  $('#vc-sign', o).onclick = async () => { const x = await sigPad('Sign the voucher', nameCase(s.name)); if (x === null) return; sig = x; $('#vc-sigimg', o).innerHTML = sigHtml(); $('#vc-sign', o).textContent = sig ? 'Re-sign' : 'Sign voucher'; };
+  $('#vc-go', o).onclick = async () => {
+    if (busy) return; const note = $('#vc-note', o).value.trim(); if (!note) { $('#vc-note', o).focus(); toast('Write what the money was spent on', 'warn'); return; }
+    busy = true; const btn = $('#vc-go', o); btn.textContent = 'Generating…';
+    try { const vref = $('#vc-ref', o).value.trim() || ref;
+      const blob = await buildVoucherPdf({ ...ctx, merchant: $('#vc-mer', o).value.trim() || ctx.merchant, note, ref: vref, section, conv, sig });
+      close(); await onDone(blob, `Expense voucher ${vref}.pdf`, note);
+    } catch (e) { console.warn('voucher', e); toast('Could not create the voucher', 'warn'); busy = false; btn.textContent = 'Generate & attach PDF'; }
+  };
+}
+async function buildVoucherPdf(v) {
+  await loadScript(LIB.jspdf); const { jsPDF } = window.jspdf; const T = pdfTxt; const s = db.settings; const who = nameCase(s.name) || 'Traveller';
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', compress: true }); doc.setProperties({ title: 'Expense voucher ' + v.ref, author: who, creator: 'VeriTrip' });
+  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 48, W = PW - 2 * M;
+  const font = (st, sz, c = [0, 0, 0]) => { doc.setFont('helvetica', st); doc.setFontSize(sz); doc.setTextColor(c[0], c[1], c[2]); };
+  doc.setFillColor(16, 42, 92); doc.rect(0, 0, PW, 92, 'F');
+  font('bold', 19, [255, 255, 255]); doc.text(T('EXPENSE VOUCHER'), M, 44);
+  font('normal', 10, [214, 224, 245]); doc.text(T('MISSING RECEIPT DECLARATION · self-declared by the traveller · not a vendor tax invoice'), M, 64);
+  font('bold', 10, [255, 255, 255]); doc.text(T('No. ' + v.ref), PW - M, 40, { align: 'right' });
+  font('normal', 9, [214, 224, 245]); doc.text(T('Prepared ' + rptDMY(todayISO())), PW - M, 56, { align: 'right' });
+  let y = 120; font('bold', 11); doc.text(T(who), M, y);
+  font('normal', 9.5, [90, 90, 90]); const org = [s.reportCompany || s.company, s.employeeId ? 'ID ' + s.employeeId : ''].filter(Boolean).join(' · '); if (org) doc.text(T(org), M, y + 14);
+  y += 36;
+  const rows = [['Date of expense', fmtD(v.date, { day: 'numeric', month: 'long', year: 'numeric' })], ['Trip / section', v.section], ['Category', v.category], ['Paid to (vendor)', v.merchant || '—'],
+    ['Original amount', `${fmtPlain(v.amount, v.currency)} ${v.currency}`], ['Converted amount', v.conv], ['Payment method', v.method || '—'], ['Paid by', v.paidBy === 'company' ? 'Company' : who]];
+  if (v.refCode) rows.push(['Reference', v.refCode]);
+  const LW = 150, y0 = y;
+  rows.forEach(([k, val], i) => { font('normal', 10.5); const lines = doc.splitTextToSize(T(val), W - LW - 16); const h = Math.max(22, lines.length * 12 + 10);
+    if (i % 2 === 0) { doc.setFillColor(243, 245, 250); doc.rect(M, y, W, h, 'F'); }
+    font('bold', 9.5, [70, 70, 70]); doc.text(T(k), M + 8, y + 14); font(/amount/.test(k) ? 'bold' : 'normal', 10.5); doc.text(lines, M + LW, y + 14); y += h; });
+  doc.setDrawColor(200, 205, 215); doc.setLineWidth(0.6); doc.rect(M, y0, W, y - y0);
+  y += 26; font('bold', 12, [16, 42, 92]); doc.text(T('Details & explanation'), M, y); y += 8;
+  const room = PH - y - 230; let fs = 10.5, lines; for (;;) { font('normal', fs); lines = doc.splitTextToSize(T(v.note), W - 24); if (lines.length * fs * 1.35 < room || fs <= 7.5) break; fs -= 0.5; }
+  const maxL = Math.max(3, Math.floor(room / (fs * 1.35))); if (lines.length > maxL) lines = lines.slice(0, maxL - 1).concat(['... (continued in the expense note)']);
+  const bh = Math.max(70, lines.length * fs * 1.35 + 22); doc.setFillColor(251, 251, 253); doc.setDrawColor(16, 42, 92); doc.setLineWidth(1); doc.rect(M, y, W, bh, 'FD');
+  font('normal', fs, [20, 20, 20]); doc.text(lines, M + 12, y + 16, { lineHeightFactor: 1.35 }); y += bh + 26;
+  font('bold', 10.5); doc.text(T('Declaration'), M, y); y += 14;
+  font('normal', 9.5, [50, 50, 50]); const dec = doc.splitTextToSize(T(`I, ${who}, declare that the expense described above was genuinely incurred for business purposes, that no vendor receipt or invoice could be obtained for the reason given, and that this amount has not been and will not be claimed elsewhere.`), W); doc.text(dec, M, y); y += dec.length * 12 + 18;
+  const sx = M, sw = 220; if (v.sig) { try { doc.addImage(v.sig, 'PNG', sx, y, 160, 56, undefined, 'FAST'); } catch (e) { console.warn('sig', e); } }
+  doc.setDrawColor(60, 60, 60); doc.setLineWidth(0.7); doc.line(sx, y + 60, sx + sw, y + 60); doc.line(PW - M - 160, y + 60, PW - M, y + 60);
+  font('normal', 9, [90, 90, 90]); doc.text(T('Signature — ' + who), sx, y + 74); doc.text(T('Date'), PW - M - 160, y + 74); font('normal', 10.5); doc.text(T(rptDMY(todayISO())), PW - M - 160, y + 54);
+  font('normal', 8, [140, 140, 140]); doc.text(T(`VeriTrip · Expense voucher ${v.ref} · self-declared, replaces a missing vendor receipt`), PW / 2, PH - 20, { align: 'center' });
+  return doc.output('blob');
+}
 function attsHTML(list, id) {
   return `<div class="group atts${list.length ? '' : ' hidden'}" id="${id}" style="margin-top:10px">${list.map((a, k) => `<div class="docrow" style="margin:0;border-radius:0;box-shadow:none">${a.thumb ? `<img src="${a.thumb}" alt="">` : `<span class="ico" style="background:#ff9500">${icon('doc')}</span>`}<div class="body"><div class="t">${esc(a.name || 'Document')}</div><div class="st">${esc(a.note || (a.type === 'application/pdf' ? 'PDF' : 'Image'))}</div></div><button type="button" class="btn sm gray" data-att-view="${k}">View</button><button type="button" class="navbtn" data-att-del="${k}" aria-label="Remove">${icon('x', 's')}</button></div>`).join('')}</div>`;
 }
@@ -4438,28 +4542,47 @@ function bindFinanceCards(v) {
 /* ---------- Finance CSV & printable yearly report ---------- */
 function financeRows(Y) {
   const F = FIN(); const [a, b] = yRange(Y); const rows = [];
-  for (const l of F.living) for (const o of livOcc(l, Y)) rows.push({ type: 'Living expense', date: o.date, name: l.name, party: livCat(l.category).label, status: l.srcExp ? 'Paid · from receipt' : o.paid ? 'Paid' : (o.date < todayISO() ? 'Overdue' : 'Unpaid'), amount: l.amount, currency: l.currency, o: o.rec, paidOn: o.paidOn || '', freq: FREQS[l.freq].label });
+  for (const l of F.living) for (const o of livOcc(l, Y)) rows.push({ type: 'Living expense', date: o.date, name: l.name, party: livCat(l.category).label, status: l.srcExp ? 'Paid · from receipt' : o.paid ? 'Paid' : (o.date < todayISO() ? 'Overdue' : 'Unpaid'), amount: l.amount, currency: l.currency, o: o.rec, paidOn: o.paidOn || '', freq: FREQS[l.freq].label, liv: l });
   for (const i of F.invoices) {
     if (String(i.date) >= a && String(i.date) <= b) rows.push({ type: 'Invoice', date: i.date, name: i.number, party: clientName(i.clientId), status: STATUS[invStatus(i)].label + (invReceived(i) && invStatus(i) !== 'paid' ? ' (partial)' : ''), amount: i.amount, currency: i.currency, o: i, due: i.due || '', received: invReceived(i) });
     for (const p of i.payments) if (p.date >= a && p.date <= b) rows.push({ type: 'Payment received', date: p.date, name: i.number, party: clientName(i.clientId), status: 'Received', amount: p.amount, currency: i.currency, o: p, note: p.note || '' });
   }
-  for (const r of F.received || []) if (r.date >= a && r.date <= b) rows.push({ type: 'Received from company', date: r.date, name: r.note || 'Received from company', party: r.tripId ? tripName(tripById(r.tripId)) : '', status: 'Received', amount: r.amount, currency: r.currency, o: r, note: r.note || '' });
+  for (const r of F.received || []) if (r.date >= a && r.date <= b) rows.push({ type: 'Received from company', date: r.date, name: r.note || 'Received from company', party: r.tripId ? 'Trip ' + tripLabelU(tripById(r.tripId)) : '', status: 'Received', amount: r.amount, currency: r.currency, o: r, note: r.note || '' });
   return rows.sort((x, y) => x.date.localeCompare(y.date) || x.type.localeCompare(y.type));
 }
-function exportFinanceCSV(Y) {
-  const rows = financeRows(Y); if (!rows.length) return toast(`Nothing recorded for ${Y}`, 'warn');
+function exportFinanceCSV(Y) {   /* v4.5.7 — every row converted ONCE with the item's own stored conversion (finV, same as the trip area); every total = sum of the rows */
+  const F = FIN(); const B = base(); const BL = curLbl(B); const [ya, yb] = yRange(Y); const rows = financeRows(Y);
+  const eNote = e => [e.description, e.refCode ? 'Ref ' + e.refCode : '', hasRcpt(e) ? '' : 'No bill attached'].filter(Boolean).join(' · ');
+  for (const e of db.expenses) { if (e.paidBy !== 'me' || e.local || !e.date || e.date < ya || e.date > yb) continue; const t = tripById(e.tripId); if (t && t.reimbursed) continue;
+    rows.push({ type: 'Trip expense (not reimbursed)', date: e.date, name: e.merchant || catOf(e.category).label, party: (t ? 'Trip ' + tripLabelU(t) : 'No trip') + ' · ' + catOf(e.category).label, status: F.tripOOP ? 'Counted in net' : 'Not counted in net', amount: e.amount, currency: e.currency, o: e, note: eNote(e) }); }
+  if (!rows.length) return toast(`Nothing recorded for ${Y}`, 'warn');
+  rows.sort((x, y) => x.date.localeCompare(y.date) || x.type.localeCompare(y.type));
   const q = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const B = base();
-  const out = [['Type', 'Date', 'Name / Invoice no.', 'Category / Client', 'Status', 'Frequency', 'Due', 'Paid on', 'Amount', 'Currency', `Rate (1 ${B} = … currency)`, 'Rate date', 'Rate source', `Amount ${B}`, 'Note']];
-  for (const r of rows) { const v = econv(r.o, r.amount, r.currency); out.push([r.type, r.date, r.name, r.party, r.status, r.freq || '', r.due || '', r.paidOn || '', r.amount, r.currency, r.currency === B ? 1 : perBase(r.o.fxRate || usdPer(r.currency)), r.o.fxRateDate || r.o.fxDate || '', r.currency === B ? '' : fxSrcLabel(r.o), v != null ? v.toFixed(2) : '', r.note || '']); }
-  const S = financeYear(Y);
-  out.push([]); out.push(['Summary ' + Y, '', '', '', '', '', '', '', '', '', '', '', '', '']);
-  out.push(['Income received', '', '', '', '', '', '', '', '', '', '', '', '', S.income.toFixed(2)]);
-  out.push(['Received from company', '', '', '', '', '', '', '', '', '', '', '', '', S.company.toFixed(2)]);
-  out.push(['Living expenses (year)', '', '', '', '', '', '', '', '', '', '', '', '', S.livBudget.toFixed(2)]);
-  out.push(['Living expenses paid', '', '', '', '', '', '', '', '', '', '', '', '', S.livPaid.toFixed(2)]);
-    out.push(['Trip expenses not reimbursed', '', '', '', FIN().tripOOP ? 'counted in net' : 'not counted', '', '', '', '', '', '', '', '', S.tripOOP.toFixed(2)]);
-  out.push(['Net', '', '', '', '', '', '', '', '', '', '', '', '', S.net.toFixed(2)]);
+  const D = curDec(B); const rnd = v => v == null ? null : Math.round(v * 10 ** D) / 10 ** D; const fx = v => v == null ? '' : v.toFixed(D);
+  const noteOf = r => { if (r.type === 'Living expense') { const l = r.liv; const e = l && l.srcExp && db.expenses.find(x => x.id === l.srcExp); if (e) return eNote(e); return (l && l.note) || ''; }
+    if (r.type === 'Invoice') return [r.o.note, 'Issued invoice — information only, the cash is counted on its Payment received row'].filter(Boolean).join(' · '); return r.note || ''; };
+  const dir = r => r.type === 'Payment received' || r.type === 'Received from company' ? 'in' : r.type === 'Living expense' || (r.type.startsWith('Trip expense') && F.tripOOP) ? 'out' : '';
+  const out = [['Type', 'Date', 'Name / Invoice no.', 'Category / Client / Trip', 'Status', 'Frequency', 'Due', 'Paid on', 'Amount', 'Currency', `Rate used (1 unit = … ${BL})`, 'Rate source', `Amount ${BL}`, `In ${BL}`, `Out ${BL}`, 'Note / audit comment']];
+  const T = { inc: 0, co: 0, liv: 0, livPaid: 0, trip: 0, inv: 0 };
+  for (const r of rows) {
+    const v = rnd(r.currency === B && !paidOn(r.o, r.amount, r.currency) ? +r.amount : finV(r.o, r.amount, r.currency, r.date)); const d = dir(r);
+    if (v != null) { if (r.type === 'Payment received') T.inc += v; else if (r.type === 'Received from company') T.co += v; else if (r.type === 'Living expense') { T.liv += v; if (/^Paid/.test(r.status)) T.livPaid += v; } else if (r.type.startsWith('Trip expense')) T.trip += v; else if (r.type === 'Invoice') T.inv += v; }
+    const rate = r.currency === B ? 1 : v != null && +r.amount ? +(v / r.amount).toPrecision(6) : '';
+    const src = r.currency === B ? '' : paidOn(r.o, r.amount, r.currency) ? 'amount deducted from my account' : fxSrcLabel(r.o);
+    out.push([r.type, r.date, r.name, r.party, r.status, r.freq || '', r.due || '', r.paidOn || '', r.amount, r.currency, rate, src, fx(v), d === 'in' ? fx(v) : '', d === 'out' ? fx(v) : '', noteOf(r)]);
+  }
+  const L = (label, val, col, note) => { const a = Array(16).fill(''); a[0] = label; a[12] = fx(rnd(val)); if (col) a[col] = fx(rnd(val)); a[15] = note || ''; return a; };
+  const totIn = rnd(T.inc + T.co), totOut = rnd(T.liv + (F.tripOOP ? T.trip : 0));
+  out.push([]); out.push([`Summary ${Y} — all amounts in ${BL}; each row is converted once with its own stored rate (same values as the trip area) and every total below is the exact sum of the rows above`]);
+  out.push(L('Income received (client payments)', T.inc, 13, 'Sum of Payment received rows'));
+  out.push(L('Received from company', T.co, 13, 'Sum of Received from company rows'));
+  out.push(L('Total in', totIn, 13));
+  out.push(L('Living expenses (year)', T.liv, 14, 'Sum of Living expense rows, including instalments not yet marked paid'));
+  out.push(L('Living expenses paid', T.livPaid, 0, 'Information: part of the line above'));
+  out.push(L('Trip expenses not reimbursed', T.trip, F.tripOOP ? 14 : 0, F.tripOOP ? 'Sum of Trip expense rows — counted in net' : 'Sum of Trip expense rows — not counted in net (Finance setting)'));
+  out.push(L('Total out', totOut, 14));
+  out.push(L('Net (total in − total out)', rnd(totIn - totOut), 0));
+  if (T.inv) out.push(L('Invoices issued (information only, not cash)', T.inv, 0, 'Not added to any total — cash appears on Payment received rows'));
   download(`VeriTrip-finance-${Y}.csv`, '\ufeff' + out.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 function printFinance(Y) {
@@ -4468,7 +4591,7 @@ function printFinance(Y) {
   const liv = F.living.map(l => { const occ = livOcc(l, Y); return { l, occ, total: occ.reduce((t, o) => t + (o.usd || 0), 0), paid: occ.filter(o => o.paid).reduce((t, o) => t + (o.usd || 0), 0) }; }).filter(x => x.occ.length);
   const inv = F.invoices.filter(i => String(i.date).startsWith(String(Y)) || i.payments.some(p => p.date.startsWith(String(Y))) || invStatus(i) === 'overdue').sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const rate = (o, c) => c === B ? '' : esc(rateText(o.fxRate || usdPer(c), c));
-  $('#print-root').innerHTML = `<h1>Finance report ${Y}</h1><div class="sub">${esc(s.name || '')}${s.name ? ' · ' : ''}All amounts in ${esc(B)} · each item at the rate of its own date</div>
+  $('#print-root').innerHTML = `<h1>Finance report ${Y}</h1><div class="sub">${esc(nameCase(s.name))}${s.name ? ' · ' : ''}All amounts in ${esc(B)} · each item at the rate of its own date</div>
     <div class="meta"><div><b>Income received</b>${esc(fmtBase(S.income))}</div><div><b>Received from company</b>${esc(fmtBase(S.company))}</div><div><b>Living expenses</b>${esc(fmtBase(S.livBudget))} (${esc(fmtBase(S.livPaid))} paid)</div><div><b>Trip expenses not reimbursed</b>${esc(fmtBase(S.tripOOP))}${F.tripOOP ? '' : ' (not in net)'}</div><div><b>Outstanding invoices</b>${esc(fmtBase(S.outstanding))}${S.overdue ? ` · ${esc(fmtBase(S.overdue))} overdue` : ''}</div><div><b>Report currency</b>${esc(B)}</div><div><b>Prepared</b>${esc(fmtD(todayISO(), { day: 'numeric', month: 'long', year: 'numeric' }))}</div></div>
     <div class="total"><span>Net ${Y}</span><span>${esc(fmtBase(S.net))}</span></div>
     <h2>By month</h2><table><thead><tr><th>Month</th><th class="r">Income</th><th class="r">Living</th><th class="r">Trips (unreimb.)</th><th class="r">Net</th></tr></thead><tbody>${S.months.map((m, k) => `<tr><td>${M[k]}</td><td class="r">${esc(fmtBase(m.inc))}</td><td class="r">${esc(fmtBase(m.liv))}</td><td class="r">${esc(fmtBase(m.trip))}</td><td class="r">${esc(fmtBase(m.inc - m.liv - (F.tripOOP ? m.trip : 0)))}</td></tr>`).join('')}</tbody></table>
@@ -5443,8 +5566,8 @@ async function reportData(from, to, openingFcfa) {
   const inP = d => d && d >= from && d <= to;
   const line = (o) => { o.t = 'line'; o.usd = r2(o.usd); o.fcfa = r0(o.fcfa); rows.push(o); return o; };
   const bill = (ln, files, where) => { const f = files.filter(Boolean); if (!f.length) { ln.bill = ln.company ? 'Paid by company' : 'No bill'; return; } ln.bill = bills.length + 1; bills.push({ n: ln.bill, line: ln, files: f, where }); };
-  const expFile = e => e.previewDataUrl || (e.hasFile && keys.has(e.id)) ? { exp: e } : null;
-  const attFile = a => a && keys.has(a.id) ? { att: a } : null;
+  const expFile = e => e.previewDataUrl || e.hasFile ? { exp: e } : null;   /* v4.5.7: a receipt whose file is missing on this device is still listed (and flagged), never silently dropped */
+  const attFile = a => a && a.id ? { att: a } : null;   /* v4.5.7: listed even if the file is missing on this device */
   const sum = (list, k) => list.reduce((s, x) => s + (x[k] || 0), 0);
   const B = { usd: 0, fcfa: 0 };
   /* opening balance */
@@ -5454,7 +5577,7 @@ async function reportData(from, to, openingFcfa) {
   rows.push({ t: 'sect', label: 'Money received' });
   const rec = [];
   const cm = (F.received || []).filter(r => inP(r.date)).sort((a, b) => a.date.localeCompare(b.date));
-  if (cm.length) { rows.push({ t: 'group', label: 'Received from company' }); for (const r of cm) { const t = r.tripId ? tripById(r.tripId) : null; rec.push(line({ date: r.date, item: 'Received from company', details: [r.note, t ? 'Trip ' + tripName(t) : ''].filter(Boolean).join(' · '), amount: r.amount, cur: r.currency, usd: econv(r, r.amount, r.currency, 'USD'), fcfa: rptFcfa(r, r.amount, r.currency, r.date), bill: '' })); } }
+  if (cm.length) { rows.push({ t: 'group', label: 'Received from company' }); for (const r of cm) { const t = r.tripId ? tripById(r.tripId) : null; rec.push(line({ date: r.date, item: 'Received from company', details: [r.note, t ? 'Trip ' + tripLabelU(t) : ''].filter(Boolean).join(' · '), amount: r.amount, cur: r.currency, usd: econv(r, r.amount, r.currency, 'USD'), fcfa: rptFcfa(r, r.amount, r.currency, r.date), bill: '' })); } }
   const pays = []; for (const i of F.invoices) for (const p of i.payments || []) if (inP(p.date)) pays.push([i, p]);
   pays.sort((a, b) => a[1].date.localeCompare(b[1].date));
   if (pays.length) { rows.push({ t: 'group', label: 'Client payments (paid invoices)' }); for (const [i, p] of pays) { const ln = line({ date: p.date, item: 'Invoice ' + (i.number || ''), details: [clientName(i.clientId), p.note].filter(Boolean).join(' · '), amount: p.amount, cur: i.currency, usd: econv(p, p.amount, i.currency, 'USD'), fcfa: rptFcfa(p, p.amount, i.currency, p.date), bill: '' }); rec.push(ln); } }   /* money in carries no bill number — bills are the expense receipts */
@@ -5484,25 +5607,24 @@ async function reportData(from, to, openingFcfa) {
   }).filter(Boolean) }));
   section('Personal & living expenses', liv);
   /* trips */
-  const expLine = (e, kind, where) => () => { const co = e.paidBy === 'company';
-    const ln = line({ date: e.date, item: catOf(e.category).label, details: [e.merchant, e.description].filter(Boolean).join(' · ') + (co ? ' · Paid by company' : e.claim ? ' · Claimed from company' : ''), amount: e.amount, cur: e.currency, usd: co ? null : econv(e, e.amount, e.currency, 'USD'), fcfa: co ? null : rptFcfa(e, e.amount, e.currency, e.date), company: co, kind: catOf(e.category).label, where });
+  const expLine = (e, tt, where) => () => { const co = e.paidBy === 'company'; const cl = e.local ? livCat(localLivCat(e)).label : catOf(e.category).label; const off = tt && e.date && (e.date < tt.startDate || e.date > (tt.endDate || tt.startDate));
+    const ln = line({ date: e.date, item: cl, details: [e.merchant, e.description, e.refCode ? 'Ref ' + e.refCode : ''].filter(Boolean).join(' · ') + (co ? ' · Paid by company' : e.claim ? ' · Claimed from company' : '') + (off ? ' · dated outside the trip dates, check' : '') + (!co && !hasRcpt(e) ? ' · no bill attached' : ''), amount: e.amount, cur: e.currency, usd: co ? null : econv(e, e.amount, e.currency, 'USD'), fcfa: co ? null : rptFcfa(e, e.amount, e.currency, e.date), company: co, kind: cl, where });
     if (co) ln.bill = 'Paid by company'; else bill(ln, [expFile(e), ...(e.atts || []).map(attFile)], where); return ln; };
   const trips = db.trips.filter(t => t.startDate && t.startDate <= to && (t.endDate || t.startDate) >= from).sort((a, b) => a.startDate.localeCompare(b.startDate));
   section('Trips', trips.map(t => { const ex = db.expenses.filter(e => e.tripId === t.id && !e.local).sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    return { label: `${tripName(t)}${t.purpose ? ' — ' + t.purpose : ''} · ${rptDMY(t.startDate)} to ${rptDMY(t.endDate || t.startDate)}`, sub: tripName(t), lines: ex.map(e => expLine(e, '', 'Trip ' + tripName(t))) }; }));
+    return { label: `${tripName(t)}${t.purpose ? ' — ' + t.purpose : ''} · ${rptDMY(t.startDate)} to ${rptDMY(t.endDate || t.startDate)}`, sub: tripLabelU(t), lines: ex.map(e => expLine(e, t, 'Trip ' + tripLabelU(t))) }; }));
   const tids = new Set(db.trips.map(t => t.id));
   const loose = db.expenses.filter(e => !e.local && (!e.tripId || !tids.has(e.tripId)) && inP(e.date)).sort((a, b) => a.date.localeCompare(b.date));
   if (loose.length) section('Other expenses (no trip)', [{ label: 'Not assigned to a trip', lines: loose.map(e => expLine(e, '', 'No trip')) }]);
   /* local */
-  const LG = [['Fuel', 'Car · Fuel'], ['Tolls', 'Car · Tolls'], ['Maintenance', 'Car · Maintenance'], ['Other', 'Other']];
   const loc = db.expenses.filter(e => e.local && e.paidBy === 'me' && inP(e.date)).sort((a, b) => a.date.localeCompare(b.date));
-  section('Local expenses', LG.map(([k, label]) => ({ label, lines: loc.filter(e => localCatKey(e.category) === k).map(e => expLine(e, '', 'Local · ' + label)) })));
+  section('Local expenses', LIV_CATS.map(c => ({ label: c.label, lines: loc.filter(e => localLivCat(e) === c.k).map(e => expLine(e, '', 'Local · ' + c.label)) })));   /* v4.5.7: same category as Finance → Living */
   const exp = { usd: r2(sum(secTot, 'usd')), fcfa: r0(sum(secTot, 'fcfa')) };
   rows.push({ t: 'grand', label: 'Total expenses', ...exp });
   const fin = { usd: r2(bal.usd - exp.usd), fcfa: r0(bal.fcfa - exp.fcfa) };
   rows.push({ t: 'final', label: 'Final balance (total balance − total expenses)', ...fin });
   const after = finAfter(+to.slice(0, 4), to, until);   /* v4.5.2: shown on the sheet so a period difference with Finance is never silent */
-  return { from, to, opening: open, received: recv, balance: bal, expenses: exp, final: fin, sections: secTot, rows, bills, nExp: allExp.length, after };
+  return { nobill: rows.filter(x => x.t === 'line' && x.bill === 'No bill'), from, to, opening: open, received: recv, balance: bal, expenses: exp, final: fin, sections: secTot, rows, bills, nExp: allExp.length, after };
 }
 
 /* --- minimal XLSX writer (stored zip, inline strings, real dates & number formats) --- */
@@ -5539,25 +5661,26 @@ function buildReportXlsx(R) {
   const cell = (col, v, o = {}) => { const ref = COLS[col] + r; const si = st(o); if (v == null || v === '') return `<c r="${ref}" s="${si}"/>`; if (o.date) return `<c r="${ref}" s="${si}"><v>${xdate(v)}</v></c>`; if (typeof v === 'number') return `<c r="${ref}" s="${si}"><v>${v}</v></c>`; return `<c r="${ref}" s="${si}" t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`; };
   const row = (cells, ht) => { r++; out.push(`<row r="${r}"${ht ? ` ht="${ht}" customHeight="1"` : ''}>${cells.map((c, k) => c == null ? '' : cell(k, ...c)).join('')}</row>`); };
   const span = (txt, o, ht) => { row([[txt, o], ...Array(6).fill(['', o])], ht); merges.push(`A${r}:G${r}`); };
-  span('Expense report' + (s.name ? ' — ' + s.name : ''), { b: 1, sz: 15 }, 22);
+  span('Expense report' + (s.name ? ' — ' + nameCase(s.name) : ''), { b: 1, sz: 15 }, 22);
   span(`Period ${rptDMY(R.from)} to ${rptDMY(R.to)}${s.company || db.settings.reportCompany ? ' · ' + (s.company || db.settings.reportCompany) : ''}${s.employeeId ? ' · ID ' + s.employeeId : ''} · prepared ${rptDMY(todayISO())}`, { c: '555555' });
   span('USD at each item\'s own rate (incl. your exchange rates) · FCFA = XOF at the fixed 655.957 per EUR of the same date', { i: 1, c: '777777', sz: 9 });
   row([]);
   const H = { b: 1, fill: 'D9D9D9', bb: 1 };
-  row([['Date', H], ['Item', H], ['Details', H], ['Amount (local)', { ...H, h: 'right' }], ['USD', { ...H, h: 'right' }], ['FCFA', { ...H, h: 'right' }], ['Bill no.', { ...H, h: 'center' }]], 18);
+  row([['Date', H], ['Item', H], ['Details / audit comment', H], ['Amount (local)', { ...H, h: 'right' }], ['USD', { ...H, h: 'right' }], ['FCFA', { ...H, h: 'right' }], ['Bill no.', { ...H, h: 'center' }]], 18);
   const headRow = r;
+  const xlHt = x => { const n = Math.max(Math.ceil(String(x.details || '').length / 66), Math.ceil(String(x.item || '').length / 28), 1); return n > 1 ? Math.min(409, n * 15 + 2) : undefined; };
   for (const x of R.rows) {
     if (x.t === 'sect') { row([]); span(x.label.toUpperCase(), { b: 1, fill: 'EDEDED', sz: 12 }, 18); }
     else if (x.t === 'group') row([['', { b: 1 }], [x.label, { b: 1 }]]);
     else if (x.t === 'note') row([['', {}], [x.label, { i: 1, c: '888888' }]]);
     else if (x.t === 'line') { const g = x.company ? { i: 1, c: '8E8E93' } : {};
-      row([[x.date, { ...g, n: 'dd/mm/yy', date: 1, h: 'left' }], [x.item, g], [x.details, g], [x.amount, { ...g, n: curFmt(x.cur) }], [x.usd, { ...g, n: NUSD }], [x.fcfa, { ...g, n: NFC }], [x.bill, { ...g, h: 'center', ...(x.bill === 'No bill' ? { c: 'C0392B' } : {}) }]]); }
+      row([[x.date, { ...g, n: 'dd/mm/yy', date: 1, h: 'left' }], [x.item, { ...g, wrap: 1 }], [x.details, { ...g, wrap: 1 }], [x.amount, { ...g, n: curFmt(x.cur) }], [x.usd, { ...g, n: NUSD }], [x.fcfa, { ...g, n: NFC }], [x.bill, { ...g, h: 'center', ...(x.bill === 'No bill' ? { c: 'C0392B' } : {}) }]], xlHt(x)); }
     else if (x.t === 'sub') row([['', { bt: 1 }], [x.label, { b: 1, bt: 1 }], ['', { bt: 1 }], ['', { bt: 1 }], [x.usd, { b: 1, n: NUSD, bt: 1 }], [x.fcfa, { b: 1, n: NFC, bt: 1 }], ['', { bt: 1 }]]);
     else if (x.t === 'total' || x.t === 'grand') { const o = { b: 1, fill: 'D9D9D9', sz: 12 }; row([['', o], [x.label.toUpperCase(), o], ['', o], ['', o], [x.usd, { ...o, n: NUSD }], [x.fcfa, { ...o, n: NFC }], ['', o]], 20); }
     else if (x.t === 'final') { const neg = x.fcfa < 0; const o = { b: 1, fill: neg ? 'FADBD8' : 'D5F5E3', sz: 13 }; row([]); row([['', o], ['FINAL BALANCE', o], ['Total balance − total expenses', { ...o, b: 0, sz: 10 }], ['', o], [x.usd, { ...o, n: SUSD }], [x.fcfa, { ...o, n: SFC }], [neg ? 'Owed to me' : 'In hand', { ...o, h: 'center', c: neg ? 'C0392B' : '1E8449' }]], 22); }
   }
   row([]); row([['', {}], [`${R.bills.length} bill${R.bills.length === 1 ? '' : 's'} attached — see "VeriTrip receipts ${R.from}-${R.to}.pdf"; each page is headed with its bill number.`, { i: 1, c: '777777', sz: 9 }]]);
-  const widths = [11, 30, 40, 18, 14, 16, 15];
+  const widths = [11, 28, 72, 18, 14, 16, 12];
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:G${r}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="${headRow}" topLeftCell="A${headRow + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${out.join('')}</sheetData><mergeCells count="${merges.length}">${merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="${fmts.length}">${fmts.map((f, i) => `<numFmt numFmtId="${164 + i}" formatCode="${xesc(f)}"/>`).join('')}</numFmts><fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF999999"/></top><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FF666666"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -5572,9 +5695,10 @@ function buildReportXlsx(R) {
 }
 
 /* --- receipts PDF: cover + bill index, then every bill page headed with its number --- */
-function billHeader(b) {
-  const l = b.line; const amt = l.cur === 'USD' ? fmtPlain(l.amount, 'USD') + ' USD' : `${fmtPlain(l.usd, 'USD')} USD (${fmtPlain(l.amount, l.cur)} ${l.cur})`;
-  return `Bill ${b.n} · ${l.kind || l.item} · ${b.where} · ${rptDMY(l.date)} · ${amt}`;
+function billHeader(b) {   /* v4.5.7: original amount = FCFA = USD, all from the line itself */
+  const l = b.line; const parts = [`${fmtPlain(l.amount, l.cur)} ${l.cur}`];
+  if (l.cur !== 'XOF' && l.fcfa != null) parts.push(`${fmtPlain(l.fcfa, 'XOF')} FCFA`); if (l.cur !== 'USD' && l.usd != null) parts.push(`${fmtPlain(l.usd, 'USD')} USD`);
+  return `Bill ${b.n} · ${l.kind || l.item} · ${b.where} · ${rptDMY(l.date)} · ${parts.join(' = ')}`;
 }
 const fmtPlain = (v, c) => v == null ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: curDec(c), maximumFractionDigits: curDec(c) });
 async function mainRcpt(e) {   /* only the legacy receipt stored under e.id (or its inline preview) */
@@ -5605,19 +5729,31 @@ async function buildReceiptsPdf(R, progress) {
   const font = (st, sz, c = [0, 0, 0]) => { doc.setFont('helvetica', st); doc.setFontSize(sz); doc.setTextColor(c[0], c[1], c[2]); };
   const clip = (t, w) => { t = T(t); if (doc.getTextWidth(t) <= w) return t; while (t.length > 1 && doc.getTextWidth(t + '...') > w) t = t.slice(0, -1); return t + '...'; };
   /* cover */
+  const who = nameCase(s.name);
   font('bold', 20); doc.text(T('Receipts'), M, 64);
-  font('normal', 11, [80, 80, 80]); doc.text(T(`${s.name ? s.name + ' · ' : ''}Expense report ${rptDMY(R.from)} to ${rptDMY(R.to)}`), M, 84);
+  font('normal', 11, [80, 80, 80]); doc.text(T(`${who ? who + ' · ' : ''}Expense report ${rptDMY(R.from)} to ${rptDMY(R.to)}`), M, 84);
   doc.text(T(`${R.bills.length} bill${R.bills.length === 1 ? '' : 's'} · numbered as in "VeriTrip report ${R.from}-${R.to}.xlsx" · prepared ${rptDMY(todayISO())}`), M, 100);
-  const cx = [M, M + 50, M + 112, M + 262, PW - M]; let y = 128;
-  const head = () => { doc.setFillColor(230, 230, 230); doc.rect(M, y - 12, PW - 2 * M, 18, 'F'); font('bold', 9.5); ['Bill no', 'Date', 'Item', 'Trip / section'].forEach((h, k) => doc.text(T(h), cx[k] + 4, y)); doc.text(T('Amount'), cx[4] - 4, y, { align: 'right' }); y += 18; };
-  head();
-  for (const b of R.bills) {
-    if (y > PH - 40) { doc.addPage(); y = 56; head(); }
-    const l = b.line; font('normal', 9.5);
-    doc.text(String(b.n), cx[0] + 4, y); doc.text(rptDMY(l.date), cx[1] + 4, y); doc.text(clip((l.kind || l.item) + (l.details ? ' · ' + l.details : ''), cx[3] - cx[2] - 8), cx[2] + 4, y); doc.text(clip(b.where, 150), cx[3] + 4, y);
-    doc.text(T(`${fmtPlain(l.amount, l.cur)} ${l.cur}`), cx[4] - 4, y, { align: 'right' });
-    doc.setDrawColor(220, 220, 220); doc.line(M, y + 5, PW - M, y + 5); y += 17;
-  }
+  font('normal', 8.5, [110, 110, 110]); doc.text(T('FCFA and USD are each expense\'s own converted amount, exactly as in the trip area and the Excel sheet (no separate conversion).'), M, 113);
+  const CW = [28, 44, 0, 92, 74, 64, 56]; CW[2] = PW - 2 * M - CW.reduce((a, c) => a + c, 0); const cx = [M]; for (let k = 0; k < CW.length; k++) cx.push(cx[k] + CW[k]);
+  const HD = ['Bill', 'Date', 'Item & comment', 'Trip / section', 'Amount', 'FCFA', 'USD']; const RA = [false, false, false, false, true, true, true];
+  let y = 138; const LH = 10.5;
+  const cellT = (k, t, yy) => RA[k] ? doc.text(t, cx[k + 1] - 4, yy, { align: 'right' }) : doc.text(t, cx[k] + 3, yy);
+  const head = () => { doc.setFillColor(16, 42, 92); doc.rect(M, y - 12, PW - 2 * M, 18, 'F'); font('bold', 8.5, [255, 255, 255]); HD.forEach((h, k) => cellT(k, T(h), y)); y += 18; };
+  const trow = (cols, opt = {}) => { const st = () => font(opt.bold ? 'bold' : 'normal', 8.5, opt.color || [0, 0, 0]); st();
+    const wr = cols.map((c, k) => (k === 2 || k === 3) ? doc.splitTextToSize(T(c), CW[k] - 6) : [T(c)]);
+    const h = Math.max(...wr.map(w => w.length)) * LH + 5;
+    if (y + h > PH - 40) { doc.addPage(); y = 56; head(); st(); }
+    if (opt.fill) { doc.setFillColor(opt.fill[0], opt.fill[1], opt.fill[2]); doc.rect(M, y - 9, PW - 2 * M, h, 'F'); }
+    wr.forEach((w, k) => w.forEach((ln, i) => cellT(k, ln, y + i * LH)));
+    doc.setDrawColor(220, 220, 220); doc.line(M, y + h - 8, PW - M, y + h - 8); y += h; };
+  const fc = v => v == null ? '—' : fmtPlain(v, 'XOF'), us = v => v == null ? '—' : fmtPlain(v, 'USD');
+  head(); let tf = 0, tu = 0;
+  for (const b of R.bills) { const l = b.line; tf += l.fcfa || 0; tu += l.usd || 0;
+    trow([String(b.n), rptDMY(l.date), (l.kind || l.item) + (l.details ? ' — ' + l.details : ''), b.where, `${fmtPlain(l.amount, l.cur)} ${l.cur}`, fc(l.fcfa), us(l.usd)]); }
+  if (R.bills.length) trow(['', '', `Total of the ${R.bills.length} billed expenses`, '', '', fc(r0(tf)), us(r2(tu))], { bold: true, fill: [232, 236, 245] });
+  trow(['', '', 'Total expenses of the report (all sections, incl. items without a bill = Excel "Total expenses")', '', '', fc(R.expenses.fcfa), us(R.expenses.usd)], { bold: true });
+  if (R.nobill && R.nobill.length) { y += 12; if (y > PH - 90) { doc.addPage(); y = 56; } font('bold', 11, [150, 30, 20]); doc.text(T(`Expenses without a bill (${R.nobill.length}) — attach the receipt or create an expense voucher`), M, y); y += 18; head();
+    for (const l of R.nobill) trow(['—', rptDMY(l.date), (l.kind || l.item) + (l.details ? ' — ' + l.details : ''), l.where || '', `${fmtPlain(l.amount, l.cur)} ${l.cur}`, fc(l.fcfa), us(l.usd)], { color: [120, 40, 30] }); }
   if (!R.bills.length) { font('italic', 10, [120, 120, 120]); doc.text(T('No bills attached in this period.'), M + 4, y); }
   /* bills */
   for (let i = 0; i < R.bills.length; i++) {
@@ -5626,9 +5762,10 @@ async function buildReceiptsPdf(R, progress) {
     if (!srcs.length) srcs = [null];
     for (let k = 0; k < srcs.length; k++) {
       doc.addPage(); const h = billHeader(b) + (srcs.length > 1 ? ` · page ${k + 1}/${srcs.length}` : '');
-      font('bold', 12); const lines = doc.splitTextToSize(T(h), PW - 2 * M); doc.text(lines, M, 44); const top = 44 + lines.length * 15;
+      font('bold', 12); const lines = doc.splitTextToSize(T(h), PW - 2 * M); doc.text(lines, M, 44); let top = 44 + lines.length * 15;
+      if (b.line.details) { font('normal', 10, [40, 40, 40]); let cl = doc.splitTextToSize(T('Comment: ' + b.line.details), PW - 2 * M - 12); if (cl.length > 14) cl = cl.slice(0, 13).concat(['...']); doc.setFillColor(245, 247, 251); doc.rect(M, top - 9, PW - 2 * M, cl.length * 12.5 + 8, 'F'); cl.forEach((t, i) => doc.text(t, M + 6, top + 2 + i * 12.5)); top += cl.length * 12.5 + 10; }   /* v4.5.7: full audit comment above the bill */
       doc.setDrawColor(180, 180, 180); doc.line(M, top - 6, PW - M, top - 6);
-      if (!srcs[k]) { font('italic', 11, [150, 0, 0]); doc.text(T('The file of this bill could not be read on this device.'), M, top + 20); continue; }
+      if (!srcs[k]) { font('italic', 11, [150, 0, 0]); doc.text(T('The file of this bill is missing or could not be read on this device.'), M, top + 20); continue; }
       try { const j = await sourceJpeg(srcs[k]); const bw = PW - 2 * M, bh = PH - top - M, z = Math.min(bw / j.w, bh / j.h), w = j.w * z, hh = j.h * z;
         doc.addImage(j.url, 'JPEG', M + (bw - w) / 2, top + 4, w, hh, undefined, 'FAST'); }
       catch (e) { console.warn('bill image', b.n, e); font('italic', 11, [150, 0, 0]); doc.text(T('This page could not be rendered.'), M, top + 20); }
