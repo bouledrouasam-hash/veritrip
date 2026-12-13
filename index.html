@@ -652,6 +652,19 @@ label.row{cursor:pointer}
 <input type="file" hidden id="f-backup" accept=".json,application/json">
 
 <script>
+/* v4.5.2 — Android app bridge: blobs (Excel, PDF, backup) go to Downloads or the share sheet. Does nothing in a browser. */
+(function () { var A = window.VeriTripAndroid; if (!A) return;
+  var CH = 786432; var b64 = function (b) { return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { var s = String(r.result); res(s.slice(s.indexOf(',') + 1)); }; r.onerror = rej; r.readAsDataURL(b); }); };
+  var send = async function (blob, name) { var id = A.begin(String(name || 'file'), blob.type || 'application/octet-stream'); for (var o = 0; o < blob.size; o += CH) A.append(id, await b64(blob.slice(o, o + CH))); return id; };
+  window.VTA = { save: async function (name, blob) { var r = A.save(await send(blob, name)); if (r && r.indexOf('error') === 0) throw new Error(r.slice(6)); return r; } };
+  navigator.canShare = function (d) { return !!(d && ((d.files && d.files.length) || d.text || d.url)); };
+  /* PDFs shown in an iframe (receipts, report preview) open in the phone's PDF viewer — Android WebView cannot draw PDFs itself */
+  document.addEventListener('DOMContentLoaded', function () { var v = document.getElementById('viewer'); if (!v) return;
+    new MutationObserver(async function () { var f = v.querySelector('iframe[src^="blob:"]'); if (!f || f.dataset.vt) return; f.dataset.vt = '1';
+      try { var b = await (await fetch(f.src)).blob(); A.open(await send(b.type ? b : new Blob([b], { type: 'application/pdf' }), (f.title || 'document') + '.pdf')); } catch (e) {}
+      v.classList.remove('show'); v.innerHTML = ''; }).observe(v, { childList: true, subtree: true }); });
+  navigator.share = async function (d) { var ids = []; for (var f of (d && d.files) || []) ids.push(await send(f, f.name)); A.share(JSON.stringify(ids), String((d && d.title) || ''), String((d && d.text) || (d && d.url) || '')); };
+})();
 window.VERITRIP_PWA = true;
 (function () { var u = function (p) { return new URL(p, document.baseURI).href; };
   window.VERITRIP_LIB = { tess: u('vendor/tesseract/tesseract.min.js'), pdf: u('vendor/pdfjs/pdf.min.js'), pdfWorker: u('vendor/pdfjs/pdf.worker.min.js'), jspdf: u('vendor/jspdf/jspdf.umd.min.js'),
@@ -1609,8 +1622,13 @@ function stampFx(o, cur, date, useRules) {
   return FXKEYS.map(k => o[k]).join('|') !== before;
 }
 /* Amount of an item converted with ITS stored rate (falls back to today's rate). */
+/* v4.5.4 — "Amount deducted from my account" (e.paidAmt + e.paidCur XOF|USD): when set it replaces the conversion of the invoice amount everywhere. */
+const paidOn = (o, amount, cur) => !!o && +o.paidAmt > 0 && (amount === undefined || amount === o.amount) && (cur === undefined || cur === o.currency);
+function paidUsd(o, date) { if (o.paidCur === 'USD') return +o.paidAmt; const r = fxFor('XOF', normDate(date || o.date) || todayISO()).rate; return r > 0 ? +o.paidAmt * r : null; }
 function econv(o, amount = o.amount, cur = o.currency, to = base()) {
-  if (amount == null || isNaN(amount)) return null; if (cur === to) return +amount;
+  if (amount == null || isNaN(amount)) return null;
+  if (paidOn(o, amount, cur)) { const pc = o.paidCur === 'USD' ? 'USD' : 'XOF'; if (to === pc) return +o.paidAmt; const u = paidUsd(o); const b = to === 'USD' ? 1 : usdPer(to); if (u != null && b) return u / b; }
+  if (cur === to) return +amount;
   const r = o && o.fxRate > 0 ? o.fxRate : usdPer(cur); const b = usdPer(to); if (!r || !b) return null; return amount * r / b;
 }
 const fxFmtDay = d => fmtD(d, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -1768,7 +1786,7 @@ const uid = p => p + '-' + Date.now().toString(36).toUpperCase() + Math.random()
 const addDays = P.addDays, daysBetween = P.daysBetween;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-const APP_VERSION = '4.5.1';
+const APP_VERSION = '4.5.5';
 const LIB = Object.assign({
   tess: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
   pdf: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
@@ -1841,6 +1859,8 @@ function migrateExpense(e) {
     createdAt: e.createdAt || new Date().toISOString() };
   if (e.previewDataUrl) x.previewDataUrl = e.previewDataUrl;
   if (e.oorOk) x.oorOk = e.oorOk;
+  if (Array.isArray(e.atts)) { const a = e.atts.filter(z => z && z.id).map(z => ({ id: z.id, name: z.name || 'Document', type: z.type || '', thumb: z.thumb || null, note: z.note || '' })); if (a.length) x.atts = a; }   /* v4.5.5: extra bills / invoices */
+  if (+e.paidAmt > 0) { x.paidAmt = +e.paidAmt; x.paidCur = e.paidCur === 'USD' ? 'USD' : 'XOF'; }   /* v4.5.4 */
   if (e.local) { x.local = true; x.tripId = null; if (e.claim) x.claim = true; x.category = localCatKey(x.category); } // v3.8: Local expense (home country, no trip)
   for (const k of ['fxRate', 'fxSrc', 'fxDate', 'fxManual', 'fxCur', 'fxRateDate', 'fxStatus', 'fxRule', 'fxRuleN']) if (e[k] != null) x[k] = e[k];
   if (x.fxCur && normCur(x.fxCur) !== x.fxCur) x.fxCur = normCur(x.fxCur);   // v4.1.1: "MRO"/"mru " saved by an older version → MRU, so a typed rate or a final rate stays attached
@@ -1851,8 +1871,17 @@ function migrateExpense(e) {
 }
 function syncExpense(x) {
   x.excludedFromTotals = x.paidBy === 'company';
-  x.status = x.paidBy === 'company' ? 'COMPANY_PAID' : (x.hasFile || x.previewDataUrl ? 'VERIFIED_RECEIPT' : 'NO_RECEIPT');
+  x.status = x.paidBy === 'company' ? 'COMPANY_PAID' : (hasRcpt(x) ? 'VERIFIED_RECEIPT' : 'NO_RECEIPT');
   return x;
+}
+/* v4.5.4 — one-time: lock the 30 foreign-currency trip items to the FCFA value 4.5.1 showed on 7 Dec 2026 (his real bank debits). Keyed by expense id,
+   only where 'amount deducted' is still empty, runs once (db.paidMig454). André (EUR, largest) carries the +1 franc rounding remainder. */
+const PAID454 = {"EXP-MVKUXTO1KWCY":151758,"EXP-MVKWSVOTX9NI":10299,"EXP-MVKWTE0X5VZQ":12911,"EXP-MVKWV08IPL7K":37493,"EXP-MVMN87LV0G7W":2397,"EXP-MVOCQJEC1TPO":26335,"EXP-MVOCRWDN9XHC":7895,"EXP-MVPFYN9LX1U3":10552,"EXP-MVRZU9T61AT0":98484,"EXP-MVSGE2KYZGR2":26146,"EXP-MVSJOZL8PDC0":1083875,"EXP-MVSJQYN76CWX":159864,"EXP-MVSJSOC9NUKM":178301,"EXP-MVSK2V2QBEJF":375185,"EXP-MVSK5BC6FTRN":128230,"EXP-MVSKH57SL46D":6101,"EXP-MVV97M8FZ92E":30237,"EXP-MW1YZN0UFIOD":27439,"EXP-MW2DNVWNI9DC":433578,"EXP-MW2DQWKH868P":62238,"EXP-MW2DT4Y78BH6":57533,"EXP-MW2E7GC15TR2":263158,"EXP-MW2EASAR0VKQ":690518,"EXP-MW2ECRB4ZVRZ":426946,"EXP-MW2ENC8XSNKZ":77281,"EXP-MW2EO75VT4F9":45282,"EXP-MW2JHOE8PFOC":155263,"EXP-MWUF3ZP1OHOI":164784,"EXP-MWYJPVLQVUM2":38840,"EXP-MX1MZWNMQ1HF":40479};
+let paidMigrated = false;
+function migratePaid454() {
+  paidMigrated = false; if (!db || db.paidMig454) return;
+  for (const e of db.expenses) { const v = PAID454[e.id]; if (v && !(+e.paidAmt > 0)) { e.paidAmt = v; e.paidCur = 'XOF'; } }
+  db.paidMig454 = true; paidMigrated = true;
 }
 function normalizeDB() {
   const d = defaultDB();
@@ -1869,6 +1898,7 @@ function normalizeDB() {
   migrateV33();
   migrateV45();
   migrateV36();
+  migratePaid454();
   syncLocalLiving();   // v3.9: every local expense is in Finance → Living (also migrates 3.8 data)
   try { fxStampAll(); } catch (err) { console.warn('VeriTrip: rate rules', err); }   // v4.1.1: every saved expense is matched against "My exchange rates" on every start / update / restore
 }
@@ -1879,7 +1909,7 @@ function refreshSoon() { clearTimeout(refreshT); refreshT = setTimeout(() => { r
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) { db = JSON.parse(raw); normalizeDB(); return; }
+    if (raw) { db = JSON.parse(raw); normalizeDB(); if (paidMigrated) { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {} } return; }
   } catch (e) { console.warn('VeriTrip: could not read data', e); }
   db = defaultDB();
   try {
@@ -1935,7 +1965,23 @@ async function moveInlinePreviews() {
 async function getFile(e) {
   if (e.hasFile) { const r = await Files.get(e.id); if (r) return r; }
   if (e.previewDataUrl) { const blob = dataUrlToBlob(e.previewDataUrl); return { blob, type: blob.type, name: e.fileName, thumb: e.previewDataUrl }; }
+  for (const a of e.atts || []) { const r = await Files.get(a.id); if (r) return r; }   /* v4.5.5 */
   return null;
+}
+/* v4.5.5 — several bills / invoices per expense. The first (older) receipt stays where it always was: e.hasFile / e.previewDataUrl with its blob under e.id.
+   Extra ones live in e.atts = [{ id, name, type, thumb, note }] with each blob in Files under its own id (same shape as Finance attachments). */
+function hasRcpt(e) { return !!(e && (e.hasFile || e.previewDataUrl || (e.atts && e.atts.length))); }
+function rcptCount(e) { return (e.hasFile || e.previewDataUrl ? 1 : 0) + (e.atts || []).length; }
+function expFileIds(e) { return [...(e.hasFile ? [e.id] : []), ...(e.atts || []).map(a => a.id)]; }
+function delExpFiles(e) { if (!e) return; Files.del(e.id); for (const a of e.atts || []) Files.del(a.id); }
+async function expFileRecs(e) { const out = []; if (e.hasFile || e.previewDataUrl) { const r = e.hasFile ? await Files.get(e.id) : null; if (r) out.push(r); else if (e.previewDataUrl) { const blob = dataUrlToBlob(e.previewDataUrl); out.push({ blob, type: blob.type, name: e.fileName, thumb: e.previewDataUrl }); } } for (const a of e.atts || []) { const r = await Files.get(a.id); if (r && r.blob) out.push(r); } return out; }
+function viewExpFiles(e) { if (rcptCount(e) <= 1) return showFile(e); const items = []; if (e.hasFile || e.previewDataUrl) items.push({ icon: 'doc', color: '#5856d6', label: e.fileName || 'Receipt', sub: e.fileType === 'PDF' ? 'PDF' : 'Image', fn: () => showFile({ id: e.id, hasFile: e.hasFile, previewDataUrl: e.previewDataUrl, fileName: e.fileName }) }); for (const a of e.atts || []) items.push({ icon: 'doc', color: '#ff9500', label: a.name || 'Document', sub: a.type === 'application/pdf' ? 'PDF' : 'Image', fn: () => showFile({ hasFile: true, id: a.id }) }); actionSheet(`${e.merchant || 'Expense'} · ${items.length} bills`, items); }
+async function quickFileRec(file) {   /* store a bill as-is (no OCR): images scaled like scanned receipts, PDFs kept whole with a page-1 thumbnail */
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+  if (isPdf) { let thumb = null; try { const pdfjs = await loadPdfJs(); const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise; const page = await pdf.getPage(1); const v1 = page.getViewport({ scale: 1 }); const vp = page.getViewport({ scale: 320 / Math.max(v1.width, v1.height) }); const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height); await page.render({ canvasContext: cx, viewport: vp }).promise; thumb = c.toDataURL('image/jpeg', 0.7); } catch (e) { console.warn(e); }
+    return { blob: file, type: 'application/pdf', name: file.name || 'document.pdf', thumb }; }
+  const img = await loadImage(file); const blob = await canvasToBlob(drawScaled(img, 1600), 0.78);
+  return { blob, type: 'image/jpeg', name: (file.name || 'receipt').replace(/\.\w+$/, '') + '.jpg', thumb: drawScaled(img, 320).toDataURL('image/jpeg', 0.7) };
 }
 
 /* ---------------- FX ---------------- */
@@ -2086,12 +2132,12 @@ function outOfRange() {
 function tripTotals(t) {
   const res = { reimb: 0, company: 0, byCat: {}, byCur: {}, count: 0, noReceipt: 0, unconverted: 0 };
   for (const e of expensesOf(t)) {
-    const v = econv(e); res.count++;
+    const v = finV(e); res.count++;
     if (v == null) { res.unconverted++; continue; }
     if (e.paidBy === 'company') { res.company += v; continue; }
     res.reimb += v; res.byCat[e.category] = (res.byCat[e.category] || 0) + v;
     const bc = res.byCur[e.currency] || (res.byCur[e.currency] = { local: 0, base: 0, n: 0 }); bc.local += +e.amount; bc.base += v; bc.n++;
-    if (!e.hasFile && !e.previewDataUrl) res.noReceipt++;
+    if (!hasRcpt(e)) res.noReceipt++;
   }
   return res;
 }
@@ -2131,12 +2177,16 @@ function confirmSheet(title, msg, okLabel, fn) {
 }
 async function showFile(e) {
   const r = await getFile(e); if (!r) return toast('No receipt file attached', 'warn');
+  showFileRec(r);
+}
+function showFileRec(r) {
   const url = URL.createObjectURL(r.blob); const v = $('#viewer');
   v.innerHTML = `<button class="x" aria-label="Close">${icon('x')}</button>` + (r.type === 'application/pdf' ? `<iframe src="${url}"></iframe>` : `<img src="${url}" alt="Receipt">`);
   v.classList.add('show'); v.querySelector('.x').onclick = () => { v.classList.remove('show'); v.innerHTML = ''; URL.revokeObjectURL(url); };
 }
 function download(name, content, mime) {
   const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
+  if (window.VTA) { VTA.save(name, blob).catch(e => toast('Could not save ' + name + ': ' + e.message, 'warn')); return; }   /* v4.5.2 Android app */
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
@@ -2170,17 +2220,18 @@ const plusBtn = (id = 'nav-add') => `<button class="navbtn circle" id="${id}" ar
 /* ---------------- Shared row renderers ---------------- */
 function expenseRow(e, opts = {}) {
   const c = catOf(e.category); const t = tripById(e.tripId);
-  const v = econv(e);
-  const sub = [opts.showDate !== false ? fmtD(e.date, { day: 'numeric', month: 'short' }) : null, opts.showTrip !== false ? (t ? tripName(t) : e.local ? 'Local · ' + homeCountry() : null) : null, e.description && e.description !== c.label ? e.description : null, e.currency !== base() && +e.amount ? fmt(e.amount, e.currency) : null].filter(Boolean).join(' · ');
+  const v = finV(e);
+  const inv = +e.amount && (paidOn(e) || e.currency !== base()) ? fmt(e.amount, e.currency) + (paidOn(e) ? ' on invoice' : '') : null;
+  const sub = [opts.showDate !== false ? fmtD(e.date, { day: 'numeric', month: 'short' }) : null, opts.showTrip !== false ? (t ? tripName(t) : e.local ? 'Local · ' + homeCountry() : null) : null, e.description && e.description !== c.label ? e.description : null, inv].filter(Boolean).join(' · ');
   const shown = e.paidBy === 'company' && !(+e.amount) ? 'Prepaid' : (v != null ? fmtBase(v) : fmt(e.amount, e.currency));
   const mark = fxMark(e);
   if (opts.simple) {
     const ss = e.paidBy === 'company' ? 'Company paid' : e.local && !e.claim ? 'In Living expenses' : (e.description && e.description !== c.label ? e.description : c.label);
-    const ss2 = ss + (e.currency !== base() && +e.amount ? ' · ' + fmt(e.amount, e.currency) : '');
+    const ss2 = ss + (inv ? ' · ' + inv : '');
     return `<button class="row tap has-icon" data-exp="${esc(e.id)}"><span class="ico" style="background:${c.color}">${icon(c.icon)}</span><span class="body"><div class="t">${esc(e.merchant || c.label)}</div><div class="st">${esc(ss2)}</div></span>
     <span class="amt"><span style="${e.paidBy === 'company' ? 'color:var(--label2)' : ''}">${esc(shown)}</span>${mark ? `<span class="sub">${mark}</span>` : ''}</span></button>`;
   }
-  const tags = (e.paidBy === 'company' ? `<span class="pill company">Company</span> ` : '') + (e.local ? `<span class="pill">Local${e.paidBy === 'me' ? (e.claim ? ' · to claim' : ' · living cost') : ''}</span> ` : !t ? `<span class="pill warn">No trip</span> ` : '') + (claimable(e) && !e.hasFile && !e.previewDataUrl ? `<span class="pill">No receipt</span>` : '');
+  const tags = (e.paidBy === 'company' ? `<span class="pill company">Company</span> ` : '') + (e.local ? `<span class="pill">Local${e.paidBy === 'me' ? (e.claim ? ' · to claim' : ' · living cost') : ''}</span> ` : !t ? `<span class="pill warn">No trip</span> ` : '') + (claimable(e) && !hasRcpt(e) ? `<span class="pill">No receipt</span>` : '') + (rcptCount(e) > 1 ? `<span class="pill">📎 ${rcptCount(e)} bills</span>` : '');
   return `<button class="row tap has-icon" data-exp="${esc(e.id)}"><span class="ico" style="background:${c.color}">${icon(c.icon)}</span>
     <span class="body"><div class="t">${esc(e.merchant || c.label)}</div><div class="st">${esc(sub)}</div>${tags ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap">${tags}</div>` : ''}</span>
     <span class="amt"><span style="${e.paidBy === 'company' ? 'color:var(--label2)' : ''}">${esc(shown)}</span>${mark ? `<span class="sub">${mark}</span>` : ''}</span></button>`;
@@ -2266,7 +2317,7 @@ function renderCalendar() {
   }).join('');
   // selected day panel
   const sel = state.calSel; const selTrips = tripsOn(sel); const selExp = (expByDay[sel] || []).slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const meTotal = selExp.filter(claimable).reduce((s, e) => s + (econv(e) || 0), 0);
+  const meTotal = selExp.filter(claimable).reduce((s, e) => s + (finV(e) || 0), 0);
   const r = resolveTrip(sel);
   const panel = `<div class="section-h"><h2>${esc(fmtD(sel, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>${meTotal ? `<span class="muted num">${dualHTML(meTotal)}</span>` : ''}</div>
     ${selTrips.length ? `<div class="group">${selTrips.map(t => `<button class="row tap" data-trip="${esc(t.id)}"><span class="dot" style="background:${t.color}"></span><span class="body"><div class="t">${esc(tripName(t))}</div><div class="st">Day ${daysBetween(t.startDate, sel) + 1} of ${tripLen(t)}${sel === t.startDate ? ' · travel day (arrival)' : sel === t.endDate ? ' · travel day (departure)' : ''}</div></span>${icon('chevR', 's chev')}</button>`).join('')}</div>`
@@ -2325,7 +2376,7 @@ function renderTrips() {
       <div class="progress"><i style="width:${clamp(dayN / L * 100, 4, 100)}%"></i></div></button>`
       + (cur.length > 1 ? `<div class="foot">Also active: ${cur.slice(1).map(x => esc(tripName(x))).join(', ')}. New expenses go to the trip matching the receipt's currency.</div>` : '');
   } else {
-    const mk = today.slice(0, 7); const lm = localExps().filter(e => e.date.startsWith(mk) && e.paidBy === 'me'); const sum = lm.reduce((s, e) => s + (econv(e) || 0), 0);
+    const mk = today.slice(0, 7); const lm = localExps().filter(e => e.date.startsWith(mk) && e.paidBy === 'me'); const sum = lm.reduce((s, e) => s + (finV(e) || 0), 0);
     const fb = flagBG({ country: homeCountry() }); const nx = upcoming[0];
     hero = `<div class="hero${fb ? ' flagged' : ''}" id="hero-local" style="${fb ? `--tint:${fb.tint}` : ''}">${fb ? fb.html : ''}
       <div class="k">${icon('pin', 's')} Local</div><div class="city">${esc(homeCountry())}</div>
@@ -2381,11 +2432,11 @@ function renderExpenses() {
   let list = db.expenses.slice();
   const f = state.expFilter;
   if (f === 'me') list = list.filter(claimable); if (f === 'local') list = list.filter(e => e.local); if (f === 'company') list = list.filter(e => e.paidBy === 'company');
-  if (f === 'unassigned') list = list.filter(e => !e.tripId && !e.local); if (f === 'noreceipt') list = list.filter(e => claimable(e) && !e.hasFile && !e.previewDataUrl);
+  if (f === 'unassigned') list = list.filter(e => !e.tripId && !e.local); if (f === 'noreceipt') list = list.filter(e => claimable(e) && !hasRcpt(e));
   if (q) list = list.filter(e => [e.merchant, e.description, e.category, catOf(e.category).label, e.refCode, e.currency, String(e.amount), tripName(tripById(e.tripId)), e.local ? 'local ' + homeCountry() : ''].join(' ').toLowerCase().includes(q));
   list.sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   const months = {}; list.forEach(e => (months[e.date.slice(0, 7)] = months[e.date.slice(0, 7)] || []).push(e));
-  const total = list.filter(f === 'local' ? (e => e.paidBy === 'me') : claimable).reduce((s, e) => s + (econv(e) || 0), 0);
+  const total = list.filter(f === 'local' ? (e => e.paidBy === 'me') : claimable).reduce((s, e) => s + (finV(e) || 0), 0);
   v.innerHTML = navbar('Expenses', '', `<button class="navbtn circle" id="exp-csv" aria-label="Export CSV">${icon('download')}</button>` + plusBtn()) +
     `<div class="ltitle">Expenses</div>
     <label class="search">${icon('search', 's')}<input id="exp-q" type="search" placeholder="Search merchant, trip, amount…" value="${esc(state.expQuery)}"></label>
@@ -2406,7 +2457,7 @@ function deleteTrip(t) {
   const n = expensesOf(t).length;
   actionSheet(`Delete ${tripName(t)}?`, [
     { icon: 'trash', color: '#ff3b30', label: 'Delete trip, keep expenses', sub: n ? `${n} expenses become unassigned` : '', fn: () => { db.expenses.forEach(e => { if (e.tripId === t.id) e.tripId = null; }); db.trips = db.trips.filter(x => x !== t); save(); go('trips'); toast('Trip deleted'); } },
-    ...(n ? [{ icon: 'trash', color: '#8e1d18', label: `Delete trip and its ${n} expenses`, fn: () => { expensesOf(t).forEach(e => Files.del(e.id)); db.expenses = db.expenses.filter(e => e.tripId !== t.id); db.trips = db.trips.filter(x => x !== t); save(); go('trips'); toast('Trip and expenses deleted'); } }] : [])
+    ...(n ? [{ icon: 'trash', color: '#8e1d18', label: `Delete trip and its ${n} expenses`, fn: () => { expensesOf(t).forEach(delExpFiles); db.expenses = db.expenses.filter(e => e.tripId !== t.id); db.trips = db.trips.filter(x => x !== t); save(); go('trips'); toast('Trip and expenses deleted'); } }] : [])
   ]);
 }
 
@@ -2614,11 +2665,17 @@ function openExpenseEditor(x, opt = {}) {
   const tripOpts = sel => `<option value="">— No trip —</option><option value="__local"${x.local ? ' selected' : ''}>Local · ${esc(homeCountry())} (no trip)</option>` + sortTrips(db.trips).map(t => `<option value="${esc(t.id)}"${t.id === sel && !x.local ? ' selected' : ''}>${esc(tripName(t))} · ${esc(fmtRange(t.startDate, t.endDate))}</option>`).join('');
   const payOpts = sel => `<optgroup label="I paid">${PAY_ME.map(p => `<option${p === sel ? ' selected' : ''}>${p}</option>`).join('')}</optgroup><optgroup label="Company paid">${PAY_CO.map(p => `<option${p === sel ? ' selected' : ''}>${p}</option>`).join('')}</optgroup>`;
   const hasConf = Object.keys(conf).length > 0;
-  const previewHtml = opt.preview ? `<div class="preview"><img src="${opt.preview}" alt="Receipt" id="ed-prev"><div class="meta"><div style="font-weight:600">${esc(opt.fileName || 'Receipt')}</div><div class="muted">${esc(opt.methodLabel || '')}</div>${opt.queueLeft ? `<div class="muted">${opt.queueLeft} more in queue</div>` : ''}${(opt.warnings || []).map(w => `<div style="color:var(--orange);margin-top:3px">${esc(w)}</div>`).join('')}</div></div>` : (x.hasFile || x.previewDataUrl ? `<button class="row tap has-icon" id="ed-file" style="border-radius:12px;margin-bottom:6px"><span class="ico" style="background:#8e8e93">${icon('eye')}</span><span class="body"><div class="t">View receipt</div><div class="st">${esc(x.fileName || '')}</div></span></button>` : '');
+  /* v4.5.5: bills & invoices — the older single receipt (under x.id) shows first, extra ones in x.atts */
+  let edLegacy = !opt.isNew && (x.hasFile || x.previewDataUrl) ? { id: x.id, name: x.fileName || 'Receipt', type: x.fileType === 'PDF' ? 'application/pdf' : 'image/jpeg', thumb: x.previewDataUrl && /^data:image\//.test(x.previewDataUrl) && x.previewDataUrl.length < 200000 ? x.previewDataUrl : null, note: 'Receipt', legacy: true } : null;
+  let edLegacyRemoved = false; const edAtts = (x.atts || []).map(a => Object.assign({}, a));
+  const edAttList = () => edLegacy ? [edLegacy, ...edAtts] : edAtts; const edAttsInit = edAttList();
+  const previewHtml = opt.preview ? `<div class="preview"><img src="${opt.preview}" alt="Receipt" id="ed-prev"><div class="meta"><div style="font-weight:600">${esc(opt.fileName || 'Receipt')}</div><div class="muted">${esc(opt.methodLabel || '')}</div>${opt.queueLeft ? `<div class="muted">${opt.queueLeft} more in queue</div>` : ''}${(opt.warnings || []).map(w => `<div style="color:var(--orange);margin-top:3px">${esc(w)}</div>`).join('')}</div></div>` : '';
   const body = `${previewHtml}
     ${hasConf ? `<div class="legend-conf"><span><i style="background:var(--green)"></i>Confident</span><span><i style="background:var(--orange)"></i>Please check</span><span><i style="background:var(--red)"></i>Not found</span></div>` : ''}
     <div class="card"><div class="amount-hero${confCls(conf.amount)}" style="position:relative">${confTag(conf.amount)}<input id="ed-amt" type="text" inputmode="decimal" placeholder="0" value="${x.amount ? esc(groupAmt(+x.amount)) : ''}" aria-label="Amount"><select id="ed-cur" aria-label="Currency" class="${conf.currency != null && conf.currency < 0.75 ? 'lowc' : ''}">${Object.keys(P.CURRENCIES).map(c => `<option${c === x.currency ? ' selected' : ''}>${c}</option>`).join('')}</select></div>
     <div class="conv" id="ed-conv"></div>${fxRowHTML('ed-fx')}${conf.currency != null && conf.currency < 0.75 ? `<div class="conv" style="color:var(--orange);margin-top:-10px">${conf.currency > 0 ? 'Currency guessed from context — check' : 'Currency not printed — taken from the trip'}</div>` : ''}</div>
+    <div class="group" style="margin-top:14px"><div class="field"><label>Deducted from my account <span class="muted">(optional)</span></label><input id="ed-paid" type="text" inputmode="decimal" placeholder="e.g. 159 864" value="${+x.paidAmt > 0 ? esc(groupAmt(+x.paidAmt)) : ''}" aria-label="Amount deducted from my account"></div><div class="field"><label>Deducted in</label><select id="ed-paidc" aria-label="Currency deducted"><option${x.paidCur !== 'USD' ? ' selected' : ''}>XOF</option><option${x.paidCur === 'USD' ? ' selected' : ''}>USD</option></select></div></div>
+    <div class="foot">Optional. What your bank really took. When filled, it replaces the conversion everywhere (Finance, reports, totals); the invoice amount above stays as it is.</div>
     <div class="group" style="margin-top:14px">
       <div class="field${confCls(conf.merchant)}">${confTag(conf.merchant)}<label>Merchant</label><input id="ed-mer" value="${esc(x.merchant || '')}" placeholder="e.g. Yango, Maquis…"></div>
       <div class="field${confCls(conf.date)}">${confTag(conf.date)}<label>Date</label><input id="ed-date" type="date" value="${esc(x.date || '')}"></div>
@@ -2626,25 +2683,29 @@ function openExpenseEditor(x, opt = {}) {
       <div class="field" id="ed-tripf"><label>Trip</label><select id="ed-trip">${tripOpts(x.tripId)}</select></div>
     </div><div class="foot" id="ed-tripwhy"></div>
     <div class="ghead">Who paid</div>
-    <div class="group"><div class="row" style="padding:10px 16px"><div class="seg" style="flex:1" id="ed-paid"><button data-p="me" class="${x.paidBy !== 'company' ? 'on' : ''}">I paid (reimburse)</button><button data-p="company" class="${x.paidBy === 'company' ? 'on' : ''}">Company paid</button></div></div>
+    <div class="group"><div class="row" style="padding:10px 16px"><div class="seg" style="flex:1" id="ed-who"><button data-p="me" class="${x.paidBy !== 'company' ? 'on' : ''}">I paid (reimburse)</button><button data-p="company" class="${x.paidBy === 'company' ? 'on' : ''}">Company paid</button></div></div>
       <div class="field"><label>Method</label><select id="ed-pay">${payOpts(x.paymentMethod)}</select></div>
       <div class="row" id="ed-claimrow" style="padding:10px 16px;display:none"><div class="seg" style="flex:1" id="ed-claim"><button data-c="0" class="${x.claim ? '' : 'on'}">Personal · Living expense</button><button data-c="1" class="${x.claim ? 'on' : ''}">Claim from company</button></div></div></div>
     <div class="group" style="margin-top:14px">
       <div class="field"><label>Note</label><input id="ed-desc" value="${esc(x.description || '')}" placeholder="What was it for?"></div>
       <div class="field"><label>Reference</label><input id="ed-ref" value="${esc(x.refCode || '')}" placeholder="Receipt / invoice no."></div></div>
+    <div class="ghead">Bills &amp; invoices</div>
+    ${attsHTML(edAttsInit, 'ed-atts')}
+    <div class="bk-up" id="ed-attbox" style="margin-top:10px"><div class="bk-up-t">${icon('doc', 's')} ${opt.preview || edAttsInit.length ? 'Add another bill or invoice' : 'Attach bills or invoices'}</div><div class="muted small" style="margin:2px 0 10px">Camera, photos or PDF — add as many as you need${opt.preview ? ' (the scanned receipt above is kept)' : ''}</div>${fileChips(false)}<div class="bk-prog hidden" data-prog><div class="spinner sm"></div><span data-msg>Adding…</span></div></div>
     ${ex && ex.text ? `<details class="raw"><summary>Show recognised text</summary><pre>${esc(ex.text.slice(0, 5000))}</pre></details>` : ''}
     ${!opt.isNew ? `<div class="group" style="margin-top:24px"><button class="row tap" id="ed-del"><span class="body" style="color:var(--red);text-align:center">Delete expense</span></button></div>` : ''}
     ${opt.queueLeft ? `<div style="margin-top:14px"><button class="btn gray" id="ed-skip">Skip this file</button></div>` : ''}`;
   openSheet({ title: opt.isNew ? (ex ? 'Review receipt' : 'New expense') : 'Edit expense', left: { label: 'Cancel', fn: () => { closeSheet(); if (opt.onCancel) opt.onCancel(); } }, right: { label: opt.isNew ? 'Add' : 'Save', fn: () => {} }, body,
     onMount: b => {
       $('#sheet-primary').onclick = () => saveIt();
+      const paidIn = $('#ed-paid', b), paidC = $('#ed-paidc', b); const paidVals = () => { const v = parseAmtStr(paidIn.value, paidC.value); return v > 0 ? { paidAmt: v, paidCur: paidC.value } : {}; };
       const amt = $('#ed-amt', b), cur = $('#ed-cur', b), date = $('#ed-date', b), trip = $('#ed-trip', b), why = $('#ed-tripwhy', b), pay = $('#ed-pay', b);
       let paidBy = x.paidBy === 'company' ? 'company' : 'me'; let claim = !!x.claim;
       const isLocal = () => trip.value === '__local';
       let catLocal = !!x.local;
-      const syncClaim = () => { const pm = $('#ed-paid [data-p=me]', b); if (pm) pm.textContent = isLocal() ? 'I paid' : 'I paid (reimburse)'; $('#ed-claimrow', b).style.display = isLocal() && paidBy === 'me' ? '' : 'none'; if (isLocal() !== catLocal) { catLocal = isLocal(); const cs = $('#ed-cat', b); cs.innerHTML = edCatOpts(cs.value, catLocal); } };
+      const syncClaim = () => { const pm = $('#ed-who [data-p=me]', b); if (pm) pm.textContent = isLocal() ? 'I paid' : 'I paid (reimburse)'; $('#ed-claimrow', b).style.display = isLocal() && paidBy === 'me' ? '' : 'none'; if (isLocal() !== catLocal) { catLocal = isLocal(); const cs = $('#ed-cat', b); cs.innerHTML = edCatOpts(cs.value, catLocal); } };
       const parseAmt = () => { const r = P.parseNumberToken(amt.value.replace(/\s+/g, ' ').replace(/[^\d., ]/g, '').trim(), cur.value); return r != null ? r : parseFloat(amt.value.replace(',', '.')); };
-      let fxc = null; const updConv = () => { const a = parseAmt(); const c = cur.value === base() ? a : a * (fxc ? fxc.rate() : usdPer(cur.value)) / usdPer(base()); $('#ed-conv', b).textContent = !(a > 0) ? ' ' : cur.value === base() ? (paidBy === 'me' ? (isLocal() ? (claim ? 'Local · claim from company' : 'Local · goes to Living expenses') : 'Reimbursable') : 'Company paid — not reimbursed') : `≈ ${fmtBase(c)}${paidBy === 'company' ? ' · not reimbursed' : isLocal() ? (claim ? ' · to claim' : ' · in Living expenses') : ''}`; };
+      let fxc = null; const updConv = () => { const a = parseAmt(); const pv = paidVals(); const c = cur.value === base() && !pv.paidAmt ? a : finV(Object.assign({ amount: a, currency: cur.value, date: date.value }, fxc ? fxc.result() : {}, pv), a, cur.value, date.value); $('#ed-conv', b).textContent = !(a > 0) ? ' ' : cur.value === base() && !pv.paidAmt ? (paidBy === 'me' ? (isLocal() ? (claim ? 'Local · claim from company' : 'Local · goes to Living expenses') : 'Reimbursable') : 'Company paid — not reimbursed') : `≈ ${fmtBase(c)}${pv.paidAmt ? ' · amount deducted' : ''}${paidBy === 'company' ? ' · not reimbursed' : isLocal() ? (claim ? ' · to claim' : ' · in Living expenses') : ''}`; };
       fxc = rateCtl($('#ed-fx', b), x, () => ({ cur: cur.value, date: date.value }), () => fxc && updConv(), () => paidBy !== 'company');
       const updTrip = () => {
         syncClaim();
@@ -2660,26 +2721,40 @@ function openExpenseEditor(x, opt = {}) {
           }
           const t = tripById(trip.value); const w = t && tripWindow(t, { ...x, date: date.value, paidBy }); why.textContent = t && date.value && (date.value < w[0] || date.value > w[1]) ? `⚠︎ ${fmtD(date.value)} is outside ${tripName(t)} (${fmtRange(t.startDate, t.endDate)})` : ''; }
       };
-      amt.oninput = updConv; cur.onchange = () => { fxc.upd(); updTrip(); }; date.onchange = () => { dateMoved = true; fxc.upd(); updTrip(); };
+      paidIn.oninput = paidC.onchange = updConv; amt.oninput = updConv; cur.onchange = () => { fxc.upd(); updTrip(); }; date.onchange = () => { dateMoved = true; fxc.upd(); updTrip(); };
       $$('#ed-claim button', b).forEach(btn => btn.onclick = () => { claim = btn.dataset.c === '1'; $$('#ed-claim button', b).forEach(z => z.classList.toggle('on', z === btn)); updConv(); });
       trip.onchange = () => { tripTouched = true; userPicked = true; if (isLocal() && opt.isNew && !amt.value && cur.value !== homeCur()) { cur.value = homeCur(); fxc.upd(); } updTrip(); const t = tripById(trip.value); if (t && opt.isNew && conf.currency != null && conf.currency < 0.5) { cur.value = t.defaultCurrency; updConv(); } };
-      $$('#ed-paid button', b).forEach(btn => btn.onclick = () => { paidBy = btn.dataset.p; $$('#ed-paid button', b).forEach(z => z.classList.toggle('on', z === btn)); pay.value = paidBy === 'me' ? 'Cash' : 'Company Paid'; syncClaim(); fxc.upd(); });
-      pay.onchange = () => { const p = PAY_CO.includes(pay.value) ? 'company' : 'me'; if (p !== paidBy) { paidBy = p; $$('#ed-paid button', b).forEach(z => z.classList.toggle('on', z.dataset.p === p)); syncClaim(); fxc.upd(); } };
+      $$('#ed-who button', b).forEach(btn => btn.onclick = () => { paidBy = btn.dataset.p; $$('#ed-who button', b).forEach(z => z.classList.toggle('on', z === btn)); pay.value = paidBy === 'me' ? 'Cash' : 'Company Paid'; syncClaim(); fxc.upd(); });
+      pay.onchange = () => { const p = PAY_CO.includes(pay.value) ? 'company' : 'me'; if (p !== paidBy) { paidBy = p; $$('#ed-who button', b).forEach(z => z.classList.toggle('on', z.dataset.p === p)); syncClaim(); fxc.upd(); } };
       updConv(); updTrip(); syncClaim();
       if (opt.tripReason && !tripTouched) why.textContent = opt.tripReason;
       $('#ed-prev', b) && ($('#ed-prev', b).onclick = () => { const vw = $('#viewer'); vw.innerHTML = `<button class="x">${icon('x')}</button><img src="${opt.preview}">`; vw.classList.add('show'); vw.querySelector('.x').onclick = () => vw.classList.remove('show'); });
-      $('#ed-file', b) && ($('#ed-file', b).onclick = () => showFile(x));
-      $('#ed-del', b) && ($('#ed-del', b).onclick = () => confirmSheet('Delete expense?', `${x.merchant || 'This expense'} · ${fmt(x.amount, x.currency)}`, 'Delete', () => { db.expenses = db.expenses.filter(e => e.id !== x.id); Files.del(x.id); save(); render(); toast('Expense deleted'); }));
+      let saving = false;
+      const edDraw = () => { const el = $('#ed-atts', b); if (!el) return; const tmp = document.createElement('div'); tmp.innerHTML = attsHTML(edAttList(), 'ed-atts'); el.replaceWith(tmp.firstElementChild); edBind(); };
+      const edBind = () => {
+        $$('#ed-atts [data-att-view]', b).forEach(btn => btn.onclick = () => { const a = edAttList()[+btn.dataset.attView]; if (!a) return; if (a.legacy) showFile(x); else if (a.fileRec) showFileRec(a.fileRec); else showFile({ hasFile: true, id: a.id }); });
+        $$('#ed-atts [data-att-del]', b).forEach(btn => btn.onclick = () => { const a = edAttList()[+btn.dataset.attDel]; if (!a) return; if (a.legacy) { edLegacy = null; edLegacyRemoved = true; } else { edAtts.splice(edAtts.indexOf(a), 1); if (!a.fileRec) (edAtts._removed = edAtts._removed || []).push(a); } edDraw(); });
+      };
+      edBind();
+      if (edLegacy && x.hasFile) Files.get(x.id).then(r => { if (r && edLegacy) { if (r.type) edLegacy.type = r.type; if (!edLegacy.thumb && r.thumb && r.thumb.length < 200000) edLegacy.thumb = r.thumb; edDraw(); } });
+      bindFileInputs($('#ed-attbox', b), async fs => { const box = $('#ed-attbox', b), pr = $('[data-prog]', box), msg = $('[data-msg]', box); pr.classList.remove('hidden');
+        for (const [i, f] of fs.entries()) { msg.textContent = fs.length > 1 ? `Adding ${i + 1} of ${fs.length}…` : 'Adding…'; try { edAtts.push(newAtt({ fileRec: await quickFileRec(f) }, 'Bill / invoice')); } catch (err) { console.warn(err); toast('Could not add ' + (f.name || 'the file'), 'warn'); } }
+        pr.classList.add('hidden'); edDraw(); });
+      $('#ed-del', b) && ($('#ed-del', b).onclick = () => confirmSheet('Delete expense?', `${x.merchant || 'This expense'} · ${fmt(x.amount, x.currency)}`, 'Delete', () => { delExpFiles(db.expenses.find(e => e.id === x.id) || x); db.expenses = db.expenses.filter(e => e.id !== x.id); save(); render(); toast('Expense deleted'); }));
       $('#ed-skip', b) && ($('#ed-skip', b).onclick = () => { closeSheet(); if (opt.onDone) opt.onDone(); });
       if (opt.isNew && !ex) setTimeout(() => amt.focus(), 350);
-      function saveIt() {
+      async function saveIt() {
         const a = parseAmt();
         if (!(a > 0)) { amt.focus(); amt.parentElement.classList.add('c-none'); toast('Enter the amount', 'warn'); return; }
         if (!date.value) { toast('Enter the date', 'warn'); return; }
+        if (saving) return; saving = true;
         const rec = Object.assign(opt.isNew ? { id: uid('EXP'), createdAt: new Date().toISOString(), source: ex ? ex.method : 'manual' } : db.expenses.find(e => e.id === x.id), {
           amount: Math.round(a * 1000) / 1000, currency: cur.value, merchant: $('#ed-mer', b).value.trim(), date: date.value, category: isLocal() ? localCatKey($('#ed-cat', b).value) : $('#ed-cat', b).value,
           tripId: isLocal() ? null : (trip.value || null), paidBy, paymentMethod: pay.value, description: $('#ed-desc', b).value.trim(), refCode: $('#ed-ref', b).value.trim() }, fxc.result());
+        { const pv = paidVals(); if (pv.paidAmt) { rec.paidAmt = pv.paidAmt; rec.paidCur = pv.paidCur; } else { delete rec.paidAmt; delete rec.paidCur; } }
         if (isLocal()) { rec.local = true; rec.tripId = null; if (paidBy === 'me' && claim) rec.claim = true; else delete rec.claim; } else { delete rec.local; delete rec.claim; }
+        { const out = await commitAtts(edAtts); if (out.length) rec.atts = out; else delete rec.atts; }   /* v4.5.5: store new bills, drop removed ones */
+        if (edLegacyRemoved && !opt.isNew) { Files.del(rec.id); rec.hasFile = false; delete rec.previewDataUrl; rec.fileName = ''; rec.fileType = null; }
         if (opt.isNew) {
           if (opt.fileRec) { rec.fileType = opt.fileRec.type === 'application/pdf' ? 'PDF' : 'IMAGE'; rec.fileName = opt.fileRec.name; rec.hasFile = true; Files.put(rec.id, opt.fileRec).catch(() => { rec.hasFile = false; if (opt.fileRec.thumb) rec.previewDataUrl = opt.fileRec.thumb; syncExpense(rec); save(); }); }
           db.expenses.push(rec);
@@ -3128,15 +3203,15 @@ function exportCSV(list, name) {
   const q = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const rows = [['Trip', 'Trip start', 'Trip end', 'Date', 'Merchant', 'Description', 'Category', 'Paid by', 'Payment method', 'Reference', 'Amount', 'Currency', `Rate (1 ${base()} = … currency)`, 'Rate date', 'Rate source', `Amount ${base()}`, 'Reimbursable', 'Receipt']];
   for (const e of list.slice().sort((a, b) => a.date.localeCompare(b.date))) {
-    const t = tripById(e.tripId); const v = econv(e);
+    const t = tripById(e.tripId); const v = finV(e);
     rows.push([t ? tripName(t) : e.local ? 'Local · ' + homeCountry() : '', t ? t.startDate : '', t ? t.endDate : '', e.date, e.merchant, e.description, catOf(e.category).label, e.paidBy === 'company' ? 'Company' : 'Employee', e.paymentMethod, e.refCode,
-      e.amount, e.currency, v != null ? (e.currency === base() ? 1 : perBase(e.fxRate || usdPer(e.currency))) : '', e.fxRateDate || e.fxDate || '', e.currency === base() ? '' : fxSrcLabel(e), v != null ? v.toFixed(2) : '', claimable(e) ? 'Yes' : 'No', e.hasFile || e.previewDataUrl ? (e.fileName || 'Yes') : 'No']);
+      e.amount, e.currency, v != null ? (paidOn(e) ? (v > 0 ? +(e.amount / v).toPrecision(6) : '') : e.currency === base() ? 1 : perBase(e.fxRate || usdPer(e.currency))) : '', paidOn(e) ? '' : e.fxRateDate || e.fxDate || '', paidOn(e) ? 'amount deducted from my account' : e.currency === base() ? '' : fxSrcLabel(e), v != null ? v.toFixed(2) : '', claimable(e) ? 'Yes' : 'No', hasRcpt(e) ? ([e.hasFile || e.previewDataUrl ? e.fileName || 'Receipt' : '', ...(e.atts || []).map(a => a.name || 'Document')].filter(Boolean).join(' | ') || 'Yes') : 'No']);
   }
   download(name, '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 async function exportBackup() {
   const files = {};
-  const ids = [...db.expenses.filter(e => e.hasFile).map(e => e.id), ...financeFileIds(), ...db.reports.flatMap(r => (r.photos || []).map(p => p.id))];
+  const ids = [...db.expenses.flatMap(expFileIds), ...financeFileIds(), ...db.reports.flatMap(r => (r.photos || []).map(p => p.id))];
   for (const id of ids) { const r = await Files.get(id); if (r && r.blob) files[id] = { type: r.type, name: r.name, data: await blobToDataUrl(r.blob), thumb: r.thumb || null }; }
   const copy = JSON.parse(JSON.stringify(db)); copy.settings.ai.key = '';
   download(`VeriTrip-backup-${todayISO()}.json`, JSON.stringify({ app: 'VeriTrip', version: 3, exportedAt: new Date().toISOString(), db: copy, files }), 'application/json');
@@ -3157,9 +3232,9 @@ async function importBackup(file) {
 async function printReport(t) {
   const s = db.settings; const tot = tripTotals(t); const exps = expensesOf(t).sort((a, b) => a.date.localeCompare(b.date));
   const me = exps.filter(e => e.paidBy === 'me'), co = exps.filter(e => e.paidBy === 'company');
-  const row = (e, i) => { const v = econv(e); return `<tr><td>${i + 1}</td><td>${esc(fmtD(e.date, { day: '2-digit', month: 'short' }))}</td><td>${esc(e.merchant)}${e.description ? `<br><span class="note">${esc(e.description)}</span>` : ''}</td><td>${esc(catOf(e.category).label)}</td><td>${esc(e.paymentMethod)}</td><td class="r">${esc(fmt(e.amount, e.currency))}</td><td class="r">${esc(fmtBase(v))}</td><td>${e.hasFile || e.previewDataUrl ? '✓' : '—'}</td></tr>`; };
+  const row = (e, i) => { const v = finV(e); return `<tr><td>${i + 1}</td><td>${esc(fmtD(e.date, { day: '2-digit', month: 'short' }))}</td><td>${esc(e.merchant)}${e.description ? `<br><span class="note">${esc(e.description)}</span>` : ''}</td><td>${esc(catOf(e.category).label)}</td><td>${esc(e.paymentMethod)}</td><td class="r">${esc(fmt(e.amount, e.currency))}</td><td class="r">${esc(fmtBase(v))}</td><td>${hasRcpt(e) ? (rcptCount(e) > 1 ? '✓ ×' + rcptCount(e) : '✓') : '—'}</td></tr>`; };
   const imgs = [];
-  for (const [i, e] of me.entries()) { const r = await getFile(e); if (r && r.thumb && r.type !== 'application/pdf') { let src = r.thumb; if (r.blob && r.type.startsWith('image/')) src = await blobToDataUrl(r.blob); imgs.push(`<figure><img src="${src}"><figcaption>#${i + 1} · ${esc(fmtD(e.date))} · ${esc(e.merchant)} · ${esc(fmt(e.amount, e.currency))}</figcaption></figure>`); } else if (r && r.thumb) imgs.push(`<figure><img src="${r.thumb}"><figcaption>#${i + 1} · ${esc(e.merchant)} (PDF, page 1)</figcaption></figure>`); }
+  for (const [i, e] of me.entries()) { const recs = await expFileRecs(e); for (const [k, r] of recs.entries()) { const tag = recs.length > 1 ? `#${i + 1}.${k + 1}` : `#${i + 1}`; if (r && r.type !== 'application/pdf' && (r.thumb || r.blob)) { let src = r.thumb; if (r.blob && String(r.type || '').startsWith('image/')) src = await blobToDataUrl(r.blob); if (src) imgs.push(`<figure><img src="${src}"><figcaption>${tag} · ${esc(fmtD(e.date))} · ${esc(e.merchant)} · ${esc(fmt(e.amount, e.currency))}</figcaption></figure>`); } else if (r && r.thumb) imgs.push(`<figure><img src="${r.thumb}"><figcaption>${tag} · ${esc(e.merchant)} (PDF, page 1)</figcaption></figure>`); } }
   $('#print-root').innerHTML = `<h1>Travel expense claim</h1><div class="sub">${esc(tripName(t))}${t.country ? ', ' + esc(t.country) : ''} · ${esc(fmtRange(t.startDate, t.endDate))} (${tripLen(t)} days)</div>
     <div class="meta"><div><b>Employee</b>${esc(s.name || '—')}${s.employeeId ? ' · ' + esc(s.employeeId) : ''}</div><div><b>Company</b>${esc(s.company || '—')}</div><div><b>Purpose</b>${esc(t.purpose || '—')}</div><div><b>Booking</b>${esc([t.pnr && 'PNR ' + t.pnr, (t.flights || []).join(', '), t.hotelInfo].filter(Boolean).join(' · ') || '—')}</div><div><b>Claim currency</b>${esc(baseLabel())}</div><div><b>Prepared</b>${esc(fmtD(todayISO(), { day: 'numeric', month: 'long', year: 'numeric' }))}</div></div>
     <div class="total"><span>Total to reimburse</span><span>${esc(fmtBase(tot.reimb))}</span></div>
@@ -3496,7 +3571,7 @@ function bookingSheet(t, kind) {
         catch (err) { console.warn(err); $('#bk-prog', b).classList.add('hidden'); toast('Could not read it — enter the details', 'warn'); }
       });
       bindBookingPaid(b, B);
-      $('#bk-view', b) && ($('#bk-view', b).onclick = () => { const e = db.expenses.find(x => x.id === B.expId); if (e) showFile(e); });
+      $('#bk-view', b) && ($('#bk-view', b).onclick = () => { const e = db.expenses.find(x => x.id === B.expId); if (e) viewExpFiles(e); });
       $('#sheet-primary').onclick = () => {
         readBookingForm(b, B); B.skip = $('#bk-skip', b).checked;
         if (kind === 'hotel' && B.cin && B.cout && B.cout < B.cin) { toast('Check-out is before check-in', 'warn'); return; }
@@ -3534,7 +3609,7 @@ function bookingTile(t, kind) {
     const ci = t.hotelIn, co = t.hotelOut; const n = ci && co ? daysBetween(ci, co) : 0;
     sub = ci ? `${fmtD(ci, { day: 'numeric', month: 'short' })}${co ? ' – ' + fmtD(co, { day: 'numeric', month: 'short' }) : ''}${n > 0 ? ` · ${n} night${n > 1 ? 's' : ''}` : ''}` : (e && e.description) || paidTxt;
   }
-  return `<button class="btile${has ? '' : ' empty'}" id="tr-${kind}"><div class="k">${icon(isF ? 'plane' : 'bed', 's')} ${isF ? 'Flight' : 'Hotel'}${e && e.hasFile ? `<span class="att">${icon('doc', 's')}</span>` : ''}</div><div class="m">${has ? '' : icon('plus', 's')}${esc(main)}</div><div class="s">${esc(sub)}</div></button>`;
+  return `<button class="btile${has ? '' : ' empty'}" id="tr-${kind}"><div class="k">${icon(isF ? 'plane' : 'bed', 's')} ${isF ? 'Flight' : 'Hotel'}${e && hasRcpt(e) ? `<span class="att">${icon('doc', 's')}</span>` : ''}</div><div class="m">${has ? '' : icon('plus', 's')}${esc(main)}</div><div class="s">${esc(sub)}</div></button>`;
 }
 function renderTrip() {
   const v = $('#v-trip'); const t = tripById(state.tripId);
@@ -3550,7 +3625,7 @@ function renderTrip() {
   const remind = needF || needH ? `<button class="remind" id="tr-remind">${icon('info', 's')}<span>${needF && needH ? 'Add the flight and hotel the company booked' : needF ? 'Add the flight details' : 'Add the hotel details'} <b>— takes a few seconds</b></span>${icon('chevR', 's chev')}</button>` : '';
   const byDay = {}; list.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
   const dayLabel = d => `${fmtD(d, { weekday: 'short', day: 'numeric', month: 'short' })}${d >= t.startDate && d <= t.endDate ? ` · Day ${daysBetween(t.startDate, d) + 1}` : ''}`;
-  const listHTML = list.length ? Object.keys(byDay).sort().map(d => `<div class="dayh"><span>${esc(dayLabel(d))}</span><span class="num">${dualHTML(byDay[d].filter(e => e.paidBy === 'me').reduce((s, e) => s + (econv(e) || 0), 0))}</span></div><div class="group">${byDay[d].map(e => expenseRow(e, { showDate: false, showTrip: false, simple: true })).join('')}</div>`).join('')
+  const listHTML = list.length ? Object.keys(byDay).sort().map(d => `<div class="dayh"><span>${esc(dayLabel(d))}</span><span class="num">${dualHTML(byDay[d].filter(e => e.paidBy === 'me').reduce((s, e) => s + (finV(e) || 0), 0))}</span></div><div class="group">${byDay[d].map(e => expenseRow(e, { showDate: false, showTrip: false, simple: true })).join('')}</div>`).join('')
     : `<div class="card"><div class="empty">${icon('receipt')}No expenses yet.</div></div>`;
   const catEntries = Object.entries(tot.byCat).sort((a, b) => b[1] - a[1]); const curs = Object.entries(tot.byCur);
   const details = `<details class="tdetails" id="tr-details"${state.tripDetailsOpen ? ' open' : ''}><summary>Details</summary>
@@ -3678,7 +3753,7 @@ function livDates(l, from, to) {
   if (isoOK(since) && back >= since && back >= from && back <= to && !(l.end && back > l.end)) out.unshift(back);
   return out;
 }
-function livOcc(l, Y) { const [a, b] = yRange(Y); return livDates(l, a, b).map(d => ({ item: l, date: d, paid: !!l.paid[d], paidOn: l.paid[d] || null, rec: l.paid[d] && l.payFx && l.payFx[d] && l.payFx[d].fxRate > 0 ? l.payFx[d] : l, usd: econv(l.paid[d] && l.payFx && l.payFx[d] && l.payFx[d].fxRate > 0 ? l.payFx[d] : l, l.amount, l.currency) })); }
+function livOcc(l, Y) { const [a, b] = yRange(Y); return livDates(l, a, b).map(d => ({ item: l, date: d, paid: !!l.paid[d], paidOn: l.paid[d] || null, rec: l.paid[d] && l.payFx && l.payFx[d] && l.payFx[d].fxRate > 0 ? l.payFx[d] : l, usd: finV(l.paid[d] && l.payFx && l.payFx[d] && l.payFx[d].fxRate > 0 ? l.payFx[d] : l, l.amount, l.currency, d) })); }
 /* Unpaid instalments from the last year up to `days` ahead. */
 function livDue(days = 60) {
   const today = todayISO(), to = addDays(today, days), from = addDays(today, -365); const out = [];
@@ -3698,21 +3773,39 @@ function invStatus(i, today = todayISO()) {
 const STATUS = { draft: { label: 'Draft', cls: '' }, sent: { label: 'Sent', cls: 'company' }, paid: { label: 'Paid', cls: 'ok' }, overdue: { label: 'Overdue', cls: 'red' } };
 function invPill(i) { const s = invStatus(i); const got = invReceived(i); return `<span class="pill ${STATUS[s].cls}">${STATUS[s].label}</span>${s !== 'paid' && got > 0 ? ' <span class="pill warn">Partial</span>' : ''}`; }
 const invOpen = i => Math.max(0, i.amount - invReceived(i));
-function payUsd(i, p) { return econv(p, p.amount, i.currency); }
+function payUsd(i, p) { return finV(p, p.amount, i.currency, p.date); }
+/* v4.5.2 — Finance uses exactly the Expense report's FCFA conversion (rate of each item's own date; XOF/XAF exact; your FCFA rates exact),
+   rounded to the franc like each report line. Before, Finance converted at today's rate, so it drifted away from the report every day. */
+function finV(o, amount = o.amount, cur = o.currency, date = o.date) {
+  if (base() !== 'XOF') return econv(o, amount, cur);
+  const v = rptFcfa(o, amount, cur, date); return v == null ? econv(o, amount, cur) : Math.round(v);
+}
+/* Items Finance counts for year Y that fall after the report end (living: after `livCut`, everything else: after `cut`). */
+function finAfter(Y, cut, livCut = cut) {
+  const F = FIN(); const ye = Y + '-12-31'; const o = { nIn: 0, inc: 0, nOut: 0, out: 0 };
+  if (cut >= ye && livCut >= ye) return o;
+  const addIn = v => { o.nIn++; o.inc += v || 0; }, addOut = v => { o.nOut++; o.out += v || 0; };
+  for (const r of F.received || []) if (r.date > cut && r.date <= ye && r.date.slice(0, 4) === String(Y)) addIn(finV(r, r.amount, r.currency, r.date));
+  for (const i of F.invoices) for (const p of i.payments || []) if (p.date > cut && p.date <= ye && p.date.slice(0, 4) === String(Y)) addIn(payUsd(i, p));
+  if (livCut < ye) for (const l of F.living) for (const x of livOcc(l, Y)) if (x.date > livCut) addOut(x.usd);
+  if (F.tripOOP) for (const e of db.expenses) { if (e.paidBy !== 'me' || e.local || !(e.date > cut) || e.date > ye || e.date.slice(0, 4) !== String(Y)) continue; const t = tripById(e.tripId); if (t && t.reimbursed) continue; addOut(finV(e)); }
+  return o;
+}
 function contractYear(c, Y) { const [a, b] = yRange(Y); return occurrences(c.start, c.freq, a, b, c.end).length * (econv(c) || 0); }
 
 function financeYear(Y) {
   const F = FIN(); const [a, b] = yRange(Y); const today = todayISO();
   const months = Array.from({ length: 12 }, () => ({ inc: 0, liv: 0, trip: 0 }));
   let income = 0, livBudget = 0, livPaid = 0, tripOOP = 0, company = 0;
-  for (const r of F.received || []) if (r.date >= a && r.date <= b) { const v = econv(r) || 0; company += v; months[+r.date.slice(5, 7) - 1].co = (months[+r.date.slice(5, 7) - 1].co || 0) + v; }
+  for (const r of F.received || []) if (r.date >= a && r.date <= b) { const v = finV(r, r.amount, r.currency, r.date) || 0; company += v; months[+r.date.slice(5, 7) - 1].co = (months[+r.date.slice(5, 7) - 1].co || 0) + v; }
   for (const i of F.invoices) for (const p of i.payments) if (p.date >= a && p.date <= b) { const v = payUsd(i, p) || 0; income += v; months[+p.date.slice(5, 7) - 1].inc += v; }
   for (const l of F.living) for (const o of livOcc(l, Y)) { const v = o.usd || 0; livBudget += v; if (o.paid) livPaid += v; months[+o.date.slice(5, 7) - 1].liv += v; }
-  for (const e of db.expenses) { if (e.paidBy !== 'me' || e.local || e.date < a || e.date > b) continue; const t = tripById(e.tripId); if (t && t.reimbursed) continue; const v = econv(e) || 0; tripOOP += v; months[+e.date.slice(5, 7) - 1].trip += v; }
+  for (const e of db.expenses) { if (e.paidBy !== 'me' || e.local || e.date < a || e.date > b) continue; const t = tripById(e.tripId); if (t && t.reimbursed) continue; const v = finV(e) || 0; tripOOP += v; months[+e.date.slice(5, 7) - 1].trip += v; }
   let outstanding = 0, overdue = 0, nOver = 0;
   for (const i of F.invoices) { const s = invStatus(i, today); if (s === 'paid' || s === 'draft') continue; const v = econv(i, invOpen(i)) || 0; outstanding += v; if (s === 'overdue') { overdue += v; nOver++; } }
   const spend = livBudget + (F.tripOOP ? tripOOP : 0);
-  return { Y, income, company, livBudget, livPaid, livLeft: livBudget - livPaid, tripOOP, outstanding, overdue, nOver, net: income + company - spend, months };
+  const after = Y === +today.slice(0, 4) ? finAfter(Y, today) : { nIn: 0, inc: 0, nOut: 0, out: 0 };
+  return { Y, income, company, livBudget, livPaid, livLeft: livBudget - livPaid, tripOOP, outstanding, overdue, nOver, net: income + company - spend, months, after };
 }
 function financeYears() {
   const F = FIN(); const ys = new Set([+todayISO().slice(0, 4)]);
@@ -3835,6 +3928,7 @@ function renderFinance() {
       ${S.company || (F.received || []).length ? sumLine('co', 'From company', S.company) : ''}
       ${sumLine('out', 'Living', S.livBudget)}
       <div class="fs-line"><i class="dot trip"></i><span class="l">Trip expenses</span><label class="switch sm"><input type="checkbox" id="fs-trip"${F.tripOOP ? ' checked' : ''}><span></span></label><b class="${F.tripOOP ? '' : 'faint'}">${dualHTML(S.tripOOP)}</b></div>
+      ${S.after.nIn + S.after.nOut ? `<div class="fs-line faint" style="font-size:12.5px;white-space:normal"><span class="l" style="white-space:normal">Includes ${S.after.nIn + S.after.nOut} item${S.after.nIn + S.after.nOut === 1 ? '' : 's'} dated after today${S.after.nOut ? ' · ' + esc(fmtBase(S.after.out)) + ' out' : ''}${S.after.nIn ? ' · ' + esc(fmtBase(S.after.inc)) + ' in' : ''} — the Expense report stops at its end date</span></div>` : ''}
       <div class="fin-chart" aria-label="Monthly income and spending">${bars}</div>
       <div class="fin-legend"><span><i class="dot inc"></i>Income</span><span><i class="dot out"></i>Living${F.tripOOP ? ' + trips' : ''}</span></div>
     </div>`;
@@ -4207,16 +4301,16 @@ function syncLocalLiving() {
     let l = F.living.find(x => x.id === id); if (!l) { l = { id, atts: [] }; F.living.push(l); }
     const fx = {}; for (const k of FXKEYS) if (e[k] != null) fx[k] = e[k];
     Object.assign(l, { name: e.merchant || catOf(e.category).label, category: localLivCat(e), freq: 'once', due: e.date, end: null, currency: e.currency, amount: +e.amount || 0,
-      paid: { [e.date]: e.date }, payFx: { [e.date]: { ...fx } }, srcExp: e.id, hasReceipt: !!(e.hasFile || e.previewDataUrl), note: 'From receipt' }, fx);
+      paid: { [e.date]: e.date }, payFx: { [e.date]: { ...fx } }, srcExp: e.id, hasReceipt: hasRcpt(e), note: 'From receipt' }, fx);
     for (const k of FXKEYS) if (!(k in fx)) delete l[k];
   }
 }
 function localLivSheet(l) { // tap on a living item that comes from a local expense
   const e = db.expenses.find(x => x.id === l.srcExp); if (!e) return;
   actionSheet(`${l.name} · ${fmt(l.amount, l.currency)}`, [
-    ...(e.hasFile || e.previewDataUrl ? [{ icon: 'doc', color: '#5856d6', label: 'View receipt', fn: () => showFile(e) }] : []),
+    ...(hasRcpt(e) ? [{ icon: 'doc', color: '#5856d6', label: rcptCount(e) > 1 ? `View bills (${rcptCount(e)})` : 'View receipt', fn: () => viewExpFiles(e) }] : []),
     { icon: 'pencil', color: '#007aff', label: 'Edit expense', sub: 'Changes here update Finance → Living', fn: () => editExpense(e.id) },
-    { icon: 'trash', color: '#ff3b30', label: 'Delete expense', sub: 'Also removes it from Living expenses', fn: () => confirmSheet('Delete expense?', `${l.name} · ${fmt(l.amount, l.currency)}`, 'Delete', () => { Files.del(e.id).catch(() => {}); db.expenses = db.expenses.filter(x => x.id !== e.id); save(); render(); toast('Deleted'); }) }]);
+    { icon: 'trash', color: '#ff3b30', label: 'Delete expense', sub: 'Also removes it from Living expenses', fn: () => confirmSheet('Delete expense?', `${l.name} · ${fmt(l.amount, l.currency)}`, 'Delete', () => { delExpFiles(e); db.expenses = db.expenses.filter(x => x.id !== e.id); save(); render(); toast('Deleted'); }) }]);
 }
 
 /* ===================== VeriTrip 3.7 — Clients · Machines · Service reports (data + client/machine screens) ===================== */
@@ -5133,6 +5227,7 @@ function openCompanyMoneyEditor(src, preset = {}) {
 /* USD = each item at its own stored rate (incl. "My exchange rates"); FCFA = that USD at the same date's XOF rate (EUR peg 655.957); XOF items: FCFA = amount. */
 const rptDMY = iso => { const s = String(iso || '').slice(0, 10).split('-'); return s.length === 3 ? `${s[2]}/${s[1]}/${s[0].slice(2)}` : ''; };
 function rptFcfa(o, amount, cur, date) {
+  if (paidOn(o, amount, cur)) { if (o.paidCur !== 'USD') return +o.paidAmt; const rr = fxFor('XOF', normDate(date) || todayISO()).rate; return rr > 0 ? +o.paidAmt / rr : null; }
   if (cur === 'XOF' || cur === 'XAF') return +amount;
   if (o && o.fxRule && o.fxRuleN > 0 && o.fxCur === cur) return amount * o.fxRuleN;   /* your rate: 1 MRU = n FCFA */
   const usd = econv(o, amount, cur, 'USD'); if (usd == null) return null;
@@ -5185,7 +5280,7 @@ async function reportData(from, to, openingFcfa) {
   /* personal & living (not the local receipts — those have their own section) */
   const liv = LIV_CATS.map(c => ({ label: c.label, lines: F.living.filter(l => livCat(l.category).k === c.k && !l.srcExp).map(l => {
     const ds = livDates(l, from, until); if (!ds.length) return null;
-    let usd = 0, fc = 0; for (const d of ds) { const o = l.paid[d] && l.payFx && l.payFx[d] && l.payFx[d].fxRate > 0 ? l.payFx[d] : l; usd += econv(o, l.amount, l.currency, 'USD') || 0; fc += rptFcfa(o, l.amount, l.currency, d) || 0; }
+    let usd = 0, fc = 0; for (const d of ds) { const o = l.paid[d] && l.payFx && l.payFx[d] && l.payFx[d].fxRate > 0 ? l.payFx[d] : l; usd += econv(o, l.amount, l.currency, 'USD') || 0; fc += r0(rptFcfa(o, l.amount, l.currency, d)) || 0; }
     const unpaid = ds.filter(d => !l.paid[d]).length;
     return () => { const ln = line({ date: ds[0], item: l.name + (ds.length > 1 ? ' ×' + ds.length : ''), details: [FREQS[l.freq] ? FREQS[l.freq].label : '', ds.length > 1 ? rptDMY(ds[0]) + ' to ' + rptDMY(ds[ds.length - 1]) : '', unpaid ? `${unpaid} not marked paid` : '', l.note].filter(Boolean).join(' · '), amount: l.amount * ds.length, cur: l.currency, usd, fcfa: fc, kind: c.label, where: 'Living' }); bill(ln, (l.atts || []).map(attFile), 'Living'); return ln; };
   }).filter(Boolean) }));
@@ -5193,7 +5288,7 @@ async function reportData(from, to, openingFcfa) {
   /* trips */
   const expLine = (e, kind, where) => () => { const co = e.paidBy === 'company';
     const ln = line({ date: e.date, item: catOf(e.category).label, details: [e.merchant, e.description].filter(Boolean).join(' · ') + (co ? ' · Paid by company' : e.claim ? ' · Claimed from company' : ''), amount: e.amount, cur: e.currency, usd: co ? null : econv(e, e.amount, e.currency, 'USD'), fcfa: co ? null : rptFcfa(e, e.amount, e.currency, e.date), company: co, kind: catOf(e.category).label, where });
-    if (co) ln.bill = 'Paid by company'; else bill(ln, [expFile(e)], where); return ln; };
+    if (co) ln.bill = 'Paid by company'; else bill(ln, [expFile(e), ...(e.atts || []).map(attFile)], where); return ln; };
   const trips = db.trips.filter(t => t.startDate && t.startDate <= to && (t.endDate || t.startDate) >= from).sort((a, b) => a.startDate.localeCompare(b.startDate));
   section('Trips', trips.map(t => { const ex = db.expenses.filter(e => e.tripId === t.id && !e.local).sort((a, b) => String(a.date).localeCompare(String(b.date)));
     return { label: `${tripName(t)}${t.purpose ? ' — ' + t.purpose : ''} · ${rptDMY(t.startDate)} to ${rptDMY(t.endDate || t.startDate)}`, sub: tripName(t), lines: ex.map(e => expLine(e, '', 'Trip ' + tripName(t))) }; }));
@@ -5208,7 +5303,8 @@ async function reportData(from, to, openingFcfa) {
   rows.push({ t: 'grand', label: 'Total expenses', ...exp });
   const fin = { usd: r2(bal.usd - exp.usd), fcfa: r0(bal.fcfa - exp.fcfa) };
   rows.push({ t: 'final', label: 'Final balance (total balance − total expenses)', ...fin });
-  return { from, to, opening: open, received: recv, balance: bal, expenses: exp, final: fin, sections: secTot, rows, bills, nExp: allExp.length };
+  const after = finAfter(+to.slice(0, 4), to, until);   /* v4.5.2: shown on the sheet so a period difference with Finance is never silent */
+  return { from, to, opening: open, received: recv, balance: bal, expenses: exp, final: fin, sections: secTot, rows, bills, nExp: allExp.length, after };
 }
 
 /* --- minimal XLSX writer (stored zip, inline strings, real dates & number formats) --- */
@@ -5374,7 +5470,7 @@ function openExportSheet() {
       let seq = 0;
       const preview = async () => { const my = ++seq; if (!fi.value || !ti.value || fi.value > ti.value) { $('#ex-sum', b).innerHTML = '<div class="muted small">Choose a period</div>'; return; }
         const R = await reportData(fi.value, ti.value, parseAmtStr(oi.value, 'XOF') || 0); if (my !== seq) return;
-        const v = R.final; $('#ex-sum', b).innerHTML = `<div class="ex-l"><span>Total balance</span><b>${esc(fmt(R.balance.fcfa, 'XOF'))}</b></div><div class="ex-l"><span>Total expenses</span><b>${esc(fmt(R.expenses.fcfa, 'XOF'))}</b></div><div class="ex-l"><span>Final balance</span><b class="${v.fcfa < 0 ? 'neg' : 'pos'}" id="ex-final">${v.fcfa > 0 ? '+' : ''}${esc(fmt(v.fcfa, 'XOF'))}</b></div><div class="ex-l sub"><span>${R.nExp} expense line${R.nExp === 1 ? '' : 's'} · <b id="ex-bills">${R.bills.length}</b> bill${R.bills.length === 1 ? '' : 's'}</span><span>${v.usd > 0 ? '+' : ''}${esc(fmtPlain(v.usd, 'USD'))} USD</span></div>`; };
+        const v = R.final; $('#ex-sum', b).innerHTML = `<div class="ex-l"><span>Total balance</span><b>${esc(fmt(R.balance.fcfa, 'XOF'))}</b></div><div class="ex-l"><span>Total expenses</span><b>${esc(fmt(R.expenses.fcfa, 'XOF'))}</b></div><div class="ex-l"><span>Final balance</span><b class="${v.fcfa < 0 ? 'neg' : 'pos'}" id="ex-final">${v.fcfa > 0 ? '+' : ''}${esc(fmt(v.fcfa, 'XOF'))}</b></div><div class="ex-l sub"><span>${R.nExp} expense line${R.nExp === 1 ? '' : 's'} · <b id="ex-bills">${R.bills.length}</b> bill${R.bills.length === 1 ? '' : 's'}</span><span>${v.usd > 0 ? '+' : ''}${esc(fmtPlain(v.usd, 'USD'))} USD</span></div>${R.after.nIn + R.after.nOut ? `<div class="ex-l sub"><span>Not in this report: ${R.after.nIn + R.after.nOut} item${R.after.nIn + R.after.nOut === 1 ? '' : 's'} dated after ${esc(rptDMY(R.to < todayISO() ? R.to : todayISO()))} that Finance ${esc(R.to.slice(0, 4))} already counts${R.after.nOut ? ' · ' + esc(fmt(R.after.out, 'XOF')) + ' out' : ''}${R.after.nIn ? ' · ' + esc(fmt(R.after.inc, 'XOF')) + ' in' : ''}</span></div>` : ''}`; };
       $$('#ex-seg button', b).forEach(x => x.onclick = () => { setSeg(x.dataset.p); if (x.dataset.p !== 'custom') { [fi.value, ti.value] = rptPeriod(x.dataset.p, T); } else fi.focus(); preview(); });
       fi.onchange = ti.onchange = () => { setSeg('custom'); preview(); }; oi.oninput = () => preview();
       const go = async () => {
@@ -5393,10 +5489,74 @@ function openExportSheet() {
     } });
 }
 
+/* ---------------- v4.5.5 — Android app updates from GitHub Releases (bouledrouasam-hash/veritrip) ----------------
+   The app asks GitHub for the latest release, downloads its .apk and opens Android's installer. Same signing key → installs over this app, data kept. */
+const AUPD = (() => {
+  const A = window.VeriTripAndroid; const on = !!(A && typeof A.checkUpdate === 'function');
+  const st = { info: null, checking: false, busy: false, prog: '', msg: '', manual: false };
+  const ver = () => { try { return (A && A.version && A.version()) || APP_VERSION; } catch (e) { return APP_VERSION; } };
+  const refresh = () => { const v = $('#v-settings'); if (v && v.classList.contains('active')) renderSettings(); };
+  const offMsg = 'You are offline — connect to the internet and try again';
+  function banner() {
+    const i = st.info; if (!i || !i.newer) return;
+    let b = $('#update-bar');
+    if (!b) { b = document.createElement('div'); b.id = 'update-bar'; b.setAttribute('role', 'status'); document.body.appendChild(b); }
+    b.innerHTML = `${icon('sparkles', 's')}<span class="body"><b>VeriTrip ${esc(i.latest)} is available</b><br><span id="aupd-msg">${esc(st.busy ? st.prog : 'Installs over this app — your data stays')}</span></span><button id="aupd-later">Later</button><button id="aupd-go" class="prim">Update now</button>`;
+    $('#aupd-later').onclick = () => b.classList.remove('show');
+    $('#aupd-go').onclick = install;
+    requestAnimationFrame(() => b.classList.add('show'));
+  }
+  window.__vtUpd = r => {
+    st.checking = false; const manual = st.manual; st.manual = false;
+    if (r && r.ok) st.info = r;
+    st.msg = !r ? '' : r.ok ? (r.newer ? `Version ${r.latest} is available` : r.note ? r.note : `Up to date (v${r.current})`) : r.error === 'offline' ? offMsg : r.error === 'norelease' ? 'No release published on GitHub yet' : 'Could not check — ' + r.error;
+    if (r && r.ok && r.newer) banner();
+    else if (manual) toast(st.msg, r && r.ok ? undefined : 'warn');
+    refresh();
+  };
+  window.__vtUpdState = d => {
+    d = d || {};
+    if (d.state === 'progress') { st.busy = true; st.prog = d.pct >= 0 ? `Downloading… ${d.pct}%` : 'Downloading…'; }
+    else if (d.state === 'installing') { st.busy = false; st.prog = 'Opening the installer — tap Install'; }
+    else if (d.state === 'needperm') { st.busy = false; st.prog = 'Allow "Install unknown apps" for VeriTrip, then tap Update now again'; }
+    else if (d.state === 'error') { st.busy = false; st.prog = 'Update failed — ' + (d.error || 'try again'); toast(st.prog, 'warn'); }
+    const m = $('#aupd-msg'); if (m) m.textContent = st.prog;
+    const sm = $('#s-aupd-st'); if (sm) sm.textContent = st.prog; else refresh();
+  };
+  function check(manual) {
+    if (!on) return;
+    if (!navigator.onLine) { st.msg = offMsg; if (manual) toast(offMsg, 'warn'); refresh(); return; }
+    if (st.checking) return; st.checking = true; st.manual = !!manual; refresh();
+    try { A.checkUpdate(); } catch (e) { st.checking = false; st.msg = 'Could not check — ' + e.message; if (manual) toast(st.msg, 'warn'); refresh(); }
+  }
+  function install() {
+    const i = st.info; if (!i || !i.newer || !i.url) return check(true);
+    if (st.busy) return; if (!navigator.onLine) return toast(offMsg, 'warn');
+    st.busy = true; st.prog = 'Downloading…'; const m = $('#aupd-msg'); if (m) m.textContent = st.prog; refresh();
+    try { A.installUpdate(i.url, String(i.latest)); } catch (e) { st.busy = false; toast('Could not start the download — ' + e.message, 'warn'); refresh(); }
+  }
+  function init() { if (on) setTimeout(() => { if (navigator.onLine) check(false); }, 4000); }
+  function settingsHTML() {
+    const i = st.info; const line = st.busy || st.prog ? st.prog : st.msg;
+    return `<div class="ghead">App</div><div class="group">
+      <div class="row"><span class="body">Installed</span><span class="st" style="color:var(--label2)">Yes — Android app (v${esc(ver())})</span></div>
+      <div class="row"><span class="body">Works offline</span><span class="st" style="color:var(--label2);text-align:right">Yes — everything is inside the app</span></div>
+      ${i && i.newer ? `<button class="row tap" id="s-aupd"><span class="body" style="color:var(--blue)">Update available — download &amp; install v${esc(i.latest)}</span><span class="pill company">New</span></button>`
+        : `<button class="row tap" id="s-aupd-check"><span class="body" style="color:var(--blue)">${st.checking ? 'Checking…' : 'Check for updates'}</span></button>`}
+      ${line ? `<div class="row"><span class="body" id="s-aupd-st" style="color:var(--label2);font-size:14px">${esc(line)}</span></div>` : ''}
+    </div><div class="foot">Updates come from GitHub Releases and install over this app — your trips, receipts and settings stay on this phone. Back up regularly.</div>`;
+  }
+  function bindSettings(v) {
+    $('#s-aupd', v) && ($('#s-aupd', v).onclick = install);
+    $('#s-aupd-check', v) && ($('#s-aupd-check', v).onclick = () => check(true));
+  }
+  return { on, init, check, install, settingsHTML, bindSettings, state: st };
+})();
+window.AUPD = AUPD;
 /* ---------------- PWA layer (only in the pwa/ build) ---------------- */
 const PWA = (() => {
   const st = { reg: null, waiting: null, deferred: null, updating: false, status: null, persisted: null, lastCheck: Date.now() };
-  const supported = 'serviceWorker' in navigator && /^https?:$/.test(location.protocol);
+  const supported = 'serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !window.VeriTripAndroid;   /* v4.5.2: the Android app bundles every file, no service worker */
   const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const refresh = () => { if ($('#v-settings').classList.contains('active')) renderSettings(); };
@@ -5417,6 +5577,7 @@ const PWA = (() => {
     setTimeout(() => location.reload(), 4000); // safety net
   }
   async function check(manual) {
+    if (AUPD.on) return AUPD.check(manual);   /* v4.5.5: Android app → GitHub Releases */
     if (!st.reg) return manual && toast('Offline mode is not available here', 'warn');
     st.lastCheck = Date.now();
     try { await st.reg.update(); } catch (e) { if (manual) toast('Could not check — are you offline?', 'warn'); return; }
@@ -5428,6 +5589,7 @@ const PWA = (() => {
     w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) { st.waiting = w; showUpdate(); } });
   }
   async function init() {
+    if (AUPD.on) { AUPD.init(); return; }
     window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); st.deferred = e; refresh(); });
     window.addEventListener('appinstalled', () => { st.deferred = null; toast('VeriTrip installed'); refresh(); });
     if (!supported) return;
@@ -5448,6 +5610,7 @@ const PWA = (() => {
     try { if (navigator.storage && navigator.storage.persisted) { st.persisted = await navigator.storage.persisted(); if (!st.persisted && standalone()) st.persisted = await navigator.storage.persist(); } } catch (e) {}
   }
   function settingsHTML() {
+    if (AUPD.on) return AUPD.settingsHTML();
     const s = st.status;
     const off = !supported ? 'Not available (open from a web address)' : !s ? 'Preparing…' : s.complete ? 'Yes — including OCR' : `Downloading… ${s.cached}/${s.total}`;
     let how = '';
@@ -5462,6 +5625,7 @@ const PWA = (() => {
     </div><div class="foot">${how ? how + ' ' : ''}Your trips and receipts are stored on this device only${st.persisted ? ' (protected from automatic clean-up)' : ''} — back up regularly.${s && s.version ? ` Build ${esc(s.version)}.` : ''}</div>`;
   }
   function bindSettings(v) {
+    if (AUPD.on) return AUPD.bindSettings(v);
     $('#s-install', v) && ($('#s-install', v).onclick = async () => { const e = st.deferred; if (!e) return; st.deferred = null; e.prompt(); try { await e.userChoice; } catch (x) {} refresh(); });
     $('#s-update', v) && ($('#s-update', v).onclick = applyUpdate);
     $('#s-check', v) && ($('#s-check', v).onclick = () => check(true));
