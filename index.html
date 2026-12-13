@@ -293,6 +293,23 @@ details.raw pre{white-space:pre-wrap;font-size:12px;max-height:220px;overflow:au
 #toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 10px);transform:translate(-50%,-140%);z-index:90;background:var(--elev);color:var(--label);padding:11px 18px;border-radius:99px;box-shadow:0 8px 30px rgba(0,0,0,.18);font-size:15px;font-weight:500;transition:transform .35s cubic-bezier(.32,.72,0,1);max-width:92vw;display:flex;gap:8px;align-items:center}
 #toast.show{transform:translate(-50%,0)}
 #toast svg{color:var(--green)}
+/* v4.5.6 — Undo bar (after deleting an expense or a trip) */
+#undo{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 74px);transform:translate(-50%,28px);opacity:0;pointer-events:none;z-index:85;display:flex;align-items:center;gap:12px;width:min(380px,calc(100vw - 28px));padding:8px 8px 10px 16px;border-radius:16px;background:rgba(28,28,30,.94);color:#fff;box-shadow:0 12px 36px rgba(0,0,0,.28);font-size:15px;font-weight:500;transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .2s;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);overflow:hidden}
+#undo.show{transform:translate(-50%,0);opacity:1;pointer-events:auto}
+#undo .u-t{flex:1;display:flex;align-items:center;gap:9px;min-width:0}
+#undo .u-t span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#undo svg{color:#ff6961;flex:none}
+#undo button{min-height:44px;padding:0 18px;border-radius:12px;font-weight:700;font-size:15px;color:#64d2ff;background:rgba(255,255,255,.1);flex:none}
+#undo button:active{opacity:.6}
+#undo .u-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.1)}
+#undo .u-bar i{display:block;height:100%;background:#64d2ff;transform-origin:left center}
+body.printing #undo{display:none!important}
+.pill.remind{background:rgba(255,149,0,.16);color:var(--orange)}
+.pill.ok{background:rgba(52,199,89,.15);color:var(--green)}
+.rc-hero{text-align:center;padding:8px 8px 4px}
+.rc-hero .rc-ic{width:60px;height:60px;border-radius:18px;display:inline-grid;place-items:center;background:var(--orange);color:#fff}
+.rc-hero h3{margin:14px 0 6px;font-size:20px}
+.rs-sum .row .muted{font-variant-numeric:tabular-nums;font-weight:600}
 
 /* ---------- Image viewer ---------- */
 #viewer{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:95;display:none;align-items:center;justify-content:center;padding:20px}
@@ -643,6 +660,7 @@ label.row{cursor:pointer}
 <div class="backdrop" id="backdrop"></div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true"><div class="grab"></div><div class="sheet-h" id="sheet-h"></div><div class="sheet-b" id="sheet-b"></div></div>
 <div id="toast"></div>
+<div id="undo" role="status" aria-live="polite"></div>
 <div id="viewer"></div>
 <div id="print-root"></div>
 
@@ -1786,7 +1804,7 @@ const uid = p => p + '-' + Date.now().toString(36).toUpperCase() + Math.random()
 const addDays = P.addDays, daysBetween = P.daysBetween;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-const APP_VERSION = '4.5.5';
+const APP_VERSION = '4.5.6';
 const LIB = Object.assign({
   tess: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
   pdf: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
@@ -1906,11 +1924,32 @@ function normalizeDB() {
    are always recomputed from the current data. Skipped while a sheet is open; closeSheet() re-renders instead. */
 let refreshT = null;
 function refreshSoon() { clearTimeout(refreshT); refreshT = setTimeout(() => { refreshT = null; if (db && !sheetOpen() && state.tab !== 'settings') render(); }, 30); }
+/* v4.5.6 — safe start-up. A rolling last-good copy (KEY_BAK) is refreshed before saved data is overwritten. Data that cannot be read
+   is quarantined in KEY_BAD (never overwritten); the last-good copy is used if it reads, otherwise VeriTrip opens read-only and asks what to do. */
+const KEY_BAK = 'veritrip_db_bak', KEY_BAD = 'veritrip_db_corrupt';
+let dbRecovery = null, lastGoodJson = null, bakAt = 0, roToastAt = 0;
+function dbShapeOk(o) { return !!(o && typeof o === 'object' && !Array.isArray(o) && Array.isArray(o.trips) && (o.expenses == null || Array.isArray(o.expenses))); }
+function parseDB(raw) { const o = JSON.parse(raw); if (!dbShapeOk(o)) throw new Error('unexpected data format'); db = o; normalizeDB(); }
+function writeBak(json) { if (!json) return; try { localStorage.setItem(KEY_BAK, json); bakAt = Date.now(); } catch (e) { try { localStorage.removeItem(KEY_BAK); } catch (x) {} } }
 function load() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) { db = JSON.parse(raw); normalizeDB(); if (paidMigrated) { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {} } return; }
-  } catch (e) { console.warn('VeriTrip: could not read data', e); }
+  dbRecovery = null;
+  let raw = null;
+  try { raw = localStorage.getItem(KEY); } catch (e) { console.warn('VeriTrip: storage unavailable', e); }
+  if (raw) {
+    try { parseDB(raw); lastGoodJson = raw; if (paidMigrated) { try { const j = JSON.stringify(db); localStorage.setItem(KEY, j); lastGoodJson = j; } catch (e) {} } return; }
+    catch (e) {
+      console.warn('VeriTrip: could not read data', e);
+      try { if (localStorage.getItem(KEY_BAD) !== raw) localStorage.setItem(KEY_BAD, raw); } catch (x) { console.warn('VeriTrip: could not quarantine data', x); }
+      let bak = null; try { bak = localStorage.getItem(KEY_BAK); } catch (x) {}
+      if (bak && bak !== raw) {
+        try { parseDB(bak); lastGoodJson = bak; try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (x) {} pendingToast = 'Your saved data could not be read — the last good copy was restored'; return; }
+        catch (e2) { console.warn('VeriTrip: last good copy unreadable too', e2); }
+      }
+      db = defaultDB(); try { normalizeDB(); } catch (x) {}
+      dbRecovery = { at: new Date().toISOString(), size: raw.length, error: String((e && e.message) || e).slice(0, 200) };
+      return;   /* read-only: nothing is written over the user's data */
+    }
+  }
   db = defaultDB();
   try {
     const t = localStorage.getItem(OLD.trips), e = localStorage.getItem(OLD.exp), c = localStorage.getItem(OLD.cur);
@@ -1925,7 +1964,14 @@ function load() {
   normalizeDB(); save();
 }
 function save() {
-  try { if (typeof syncLocalLiving === 'function') syncLocalLiving(); localStorage.setItem(KEY, JSON.stringify(db)); refreshSoon(); if (typeof fxSaveHook === 'function') fxSaveHook(); return true; }
+  if (dbRecovery) { if (Date.now() - roToastAt > 5000) { roToastAt = Date.now(); toast('Read-only — restore a backup or start fresh in Settings › Data & backup', 'warn'); } return false; }
+  try {
+    if (typeof syncLocalLiving === 'function') syncLocalLiving();
+    const json = JSON.stringify(db);
+    if (lastGoodJson && lastGoodJson !== json && Date.now() - bakAt > 10 * 60e3) writeBak(lastGoodJson);   /* rolling last-good copy, refreshed at most every 10 min */
+    localStorage.setItem(KEY, json); lastGoodJson = json;
+    refreshSoon(); if (typeof fxSaveHook === 'function') fxSaveHook(); return true;
+  }
   catch (e) { toast('Storage is full — export a backup and delete old receipts', 'warn'); console.warn(e); return false; }
 }
 
@@ -2162,6 +2208,7 @@ function openSheet({ title = '', left, right, body = '', onMount, onClose }) {
   if (onMount) onMount($('#sheet-b'));
 }
 function closeSheet() {
+  if (!$('#viewer').classList.contains('show')) setViewerUrl(null);
   $('#sheet').classList.remove('show'); $('#backdrop').classList.remove('show'); document.body.style.overflow = '';
   const f = sheetOnClose; sheetOnClose = null; if (f) f();
   refreshSoon();
@@ -2179,16 +2226,21 @@ async function showFile(e) {
   const r = await getFile(e); if (!r) return toast('No receipt file attached', 'warn');
   showFileRec(r);
 }
+/* v4.5.6 — one tracked object URL for the file viewer, revoked when it closes or is replaced */
+let viewerUrl = null;
+function setViewerUrl(u) { if (viewerUrl && viewerUrl !== u) { try { URL.revokeObjectURL(viewerUrl); } catch (e) {} } viewerUrl = u || null; }
+function closeViewer() { const v = $('#viewer'); if (!v.classList.contains('show')) return false; const x = v.querySelector('.x'); if (x) x.click(); v.classList.remove('show'); v.innerHTML = ''; setViewerUrl(null); return true; }
 function showFileRec(r) {
-  const url = URL.createObjectURL(r.blob); const v = $('#viewer');
+  const url = URL.createObjectURL(r.blob); setViewerUrl(url); const v = $('#viewer');
   v.innerHTML = `<button class="x" aria-label="Close">${icon('x')}</button>` + (r.type === 'application/pdf' ? `<iframe src="${url}"></iframe>` : `<img src="${url}" alt="Receipt">`);
-  v.classList.add('show'); v.querySelector('.x').onclick = () => { v.classList.remove('show'); v.innerHTML = ''; URL.revokeObjectURL(url); };
+  v.classList.add('show'); v.querySelector('.x').onclick = () => { v.classList.remove('show'); v.innerHTML = ''; setViewerUrl(null); };
 }
 function download(name, content, mime) {
   const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
-  if (window.VTA) { VTA.save(name, blob).catch(e => toast('Could not save ' + name + ': ' + e.message, 'warn')); return; }   /* v4.5.2 Android app */
+  if (window.VTA) return VTA.save(name, blob).then(() => true, e => { toast('Could not save ' + name + ': ' + e.message, 'warn'); return false; });   /* v4.5.2 Android app */
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  return Promise.resolve(true);
 }
 function applyTheme() {
   const t = db.settings.theme; const root = document.documentElement;
@@ -2456,8 +2508,8 @@ function groupAmt(n) { const [i, d] = String(Math.round(n * 100) / 100).split('.
 function deleteTrip(t) {
   const n = expensesOf(t).length;
   actionSheet(`Delete ${tripName(t)}?`, [
-    { icon: 'trash', color: '#ff3b30', label: 'Delete trip, keep expenses', sub: n ? `${n} expenses become unassigned` : '', fn: () => { db.expenses.forEach(e => { if (e.tripId === t.id) e.tripId = null; }); db.trips = db.trips.filter(x => x !== t); save(); go('trips'); toast('Trip deleted'); } },
-    ...(n ? [{ icon: 'trash', color: '#8e1d18', label: `Delete trip and its ${n} expenses`, fn: () => { expensesOf(t).forEach(delExpFiles); db.expenses = db.expenses.filter(e => e.tripId !== t.id); db.trips = db.trips.filter(x => x !== t); save(); go('trips'); toast('Trip and expenses deleted'); } }] : [])
+    { icon: 'trash', color: '#ff3b30', label: 'Delete trip, keep expenses', sub: n ? `${n} expenses become unassigned` : '', fn: () => softDeleteTrip(t, false) },
+    ...(n ? [{ icon: 'trash', color: '#8e1d18', label: `Delete trip and its ${n} expenses`, fn: () => softDeleteTrip(t, true) }] : [])
   ]);
 }
 
@@ -2578,14 +2630,15 @@ function renderSettingsPage(page, $) {
     </div><div class="foot">Much better on crumpled or handwritten receipts. Your key stays in this browser only and the receipt image is sent to the provider you choose. Leave Off to keep everything on the device.</div>
 `,
     data: () => `    <div class="ghead">Data</div><div class="group">
-      <button class="row tap has-icon" id="s-backup"><span class="ico" style="background:#34c759">${icon('download')}</span><span class="body"><div class="t">Back up all data</div><div class="st">JSON file incl. receipt images</div></span></button>
+      ${dbRecovery ? `<button class="row tap has-icon" id="s-recover"><span class="ico" style="background:#ff9500">${icon('warn')}</span><span class="body"><div class="t">Read-only — saved data could not be read</div><div class="st">Tap to restore a backup or start fresh</div></span>${icon('chevR', 's chev')}</button>` : ''}
+      ${(() => { const bs = backupStatus(); return `<button class="row tap has-icon" id="s-backup"><span class="ico" style="background:#34c759">${icon('download')}</span><span class="body"><div class="t">Back up all data</div><div class="st">${esc(bs.text)}</div></span>${bs.stale ? '<span class="pill remind">Back up soon</span>' : bs.days != null ? '<span class="pill ok">Up to date</span>' : ''}</button>`; })()}
       <button class="row tap has-icon" id="s-restore"><span class="ico" style="background:#007aff">${icon('upload')}</span><span class="body"><div class="t">Restore from backup</div></span></button>
       <button class="row tap has-icon" id="s-csv"><span class="ico" style="background:#30b0c7">${icon('receipt')}</span><span class="body"><div class="t">Export all expenses (CSV)</div></span></button>
       <button class="row tap has-icon" id="s-ics"><span class="ico" style="background:#ff2d55">${icon('calendar')}</span><span class="body"><div class="t">Import trips from calendar (.ics)</div></span></button>
       <button class="row tap has-icon" id="s-sample"><span class="ico" style="background:#af52de">${icon('sparkles')}</span><span class="body"><div class="t">Load sample data</div></span></button>
     </div>
     <div class="ghead">Storage</div><div class="group"><div class="row"><span class="body">Used on this device</span><span class="muted" id="s-storage">…</span></div></div>
-    <div class="foot">Receipts and trips are kept only on this device. Back up before changing phone.</div>
+    <div class="foot">${backupStatus().stale ? 'It has been a while since your last backup — a fresh copy keeps your trips and receipts safe if you change or lose your phone.' : 'Receipts and trips are kept only on this device. Back up before changing phone.'}</div>
     <div class="group" style="margin-top:24px"><button class="row tap" id="s-reset"><span class="body" style="color:var(--red);text-align:center">Erase all data</span></button></div>
 `,
     about: () => `${window.PWA ? PWA.settingsHTML() : ''}    <div class="ghead">Help</div><div class="group">
@@ -2602,7 +2655,7 @@ function renderSettingsPage(page, $) {
       ${srow('profile', '#007aff', 'person', 'Profile', [s.name || 'Name', s.company].filter(Boolean).join(' · '))}
       ${srow('currency', '#34c759', 'coin', 'Currency &amp; rates', `${baseLabel()} reports${rules ? ` · ${rules} of my rate${rules === 1 ? '' : 's'}` : ''}`)}
       ${srow('trips', '#ff9500', 'suitcase', 'Trips', `Travel-day buffer ${+s.travelBuffer ? s.travelBuffer + ' day' + (+s.travelBuffer > 1 ? 's' : '') : 'off'}`)}
-      ${srow('data', '#8e8e93', 'download', 'Data &amp; backup', 'Backup, export, restore')}
+      ${srow('data', '#8e8e93', 'download', 'Data &amp; backup', dbRecovery ? 'Needs attention — read-only' : backupStatus().stale ? 'Backup recommended' : 'Backup, export, restore')}
       ${srow('about', '#5856d6', 'info', 'About', 'VeriTrip ' + APP_VERSION)}
     </div>`;
   v.innerHTML = navbar(page ? SET_PAGES[page] : 'Settings', `<button class="navbtn" id="set-back">${icon('chevL')}${esc(backL)}</button>`) + `<div class="ltitle">${esc(page ? SET_PAGES[page] : 'Settings')}</div>` + (page ? PG[page]() : main);
@@ -2634,12 +2687,13 @@ function renderSettingsPage(page, $) {
   $('#s-key', v).onchange = e => { ai.key = e.target.value.trim(); save(); };
   $('#s-model', v).onchange = e => { ai.model = e.target.value.trim(); save(); };
   $('#s-aitest', v).onclick = async () => { const b = $('#s-aitest .body', v); b.textContent = 'Testing…'; try { await aiPing(); b.textContent = '✓ Key works'; b.style.color = 'var(--green)'; } catch (err) { b.textContent = '✕ ' + String(err.message || err).slice(0, 90); b.style.color = 'var(--red)'; } };
+  $('#s-recover', v) && ($('#s-recover', v).onclick = showRecovery);
   $('#s-backup', v).onclick = exportBackup; $('#s-restore', v).onclick = () => { $('#f-backup').value = ''; $('#f-backup').click(); };
   $('#s-csv', v).onclick = () => exportCSV(db.expenses, 'VeriTrip-all-expenses.csv'); $('#s-ics', v).onclick = () => $('#f-ics').click();
   $('#s-sample', v).onclick = loadSample;
   $('#s-reset', v).onclick = () => confirmSheet('Erase all data?', 'All trips, expenses and receipt images on this device will be deleted. Export a backup first if unsure.', 'Erase everything', async () => {
     for (const k of await Files.keys()) await Files.del(k);
-    const keep = db.settings; db = defaultDB(); db.settings = keep; save(); go('trips', { tripsMode: 'home' }); toast('All data erased');
+    finishDelete(); const keep = db.settings; db = defaultDB(); db.settings = keep; dbRecovery = null; save(); go('trips', { tripsMode: 'home' }); toast('All data erased');
   });
 }
 
@@ -2655,6 +2709,52 @@ function edCatOpts(sel, local) {
   const list = local ? LOCAL_CATS.map(catOf) : CATS.filter(c => !TRIP_HIDDEN_CATS.includes(c.k)); const cur = local ? localCatKey(sel) : sel;
   return list.map(c => `<option value="${esc(c.k)}"${c.k === cur ? ' selected' : ''}>${esc(c.label)}</option>`).join('') + (!local && cur && !list.find(c => c.k === cur) ? `<option selected value="${esc(cur)}">${esc(catOf(cur).label)}</option>` : '');
 }
+/* v4.5.6 — Duplicate: same trip, merchant, category, amount, currency, who paid and note; today's date (the original date if today is outside that trip); no bills */
+function duplicateExpense(src) {
+  const today = todayISO(); const t = !src.local && tripById(src.tripId);
+  let date = today; if (t) { const w = tripWindow(t, { ...src, date: today }); if (today < w[0] || today > w[1]) date = src.date || today; }
+  const copy = { date, tripId: t ? t.id : null, merchant: src.merchant || '', category: src.category, amount: src.amount, currency: src.currency, paidBy: src.paidBy === 'company' ? 'company' : 'me', paymentMethod: src.paymentMethod, description: src.description || '' };
+  if (src.local) { copy.local = true; if (src.claim) copy.claim = true; }
+  openExpenseEditor(copy, { isNew: true, tripLocked: !!t, duplicate: true });
+}
+/* v4.5.6 — Undo after deleting an expense or a trip. The record leaves the lists at once; its bill files are removed only when the undo window closes. */
+const UNDO_MS = 6000; let pendingDel = null, undoTimer = null;
+function showUndo(msg) {
+  const el = $('#undo'); if (!el) return;
+  el.innerHTML = `<div class="u-t">${icon('trash', 's')}<span>${esc(msg)}</span></div><button type="button" id="undo-btn">Undo</button><div class="u-bar"><i></i></div>`;
+  $('#undo-btn', el).onclick = undoDelete;
+  const bar = el.querySelector('.u-bar i'); bar.style.transform = 'scaleX(1)'; void bar.offsetWidth; bar.style.transition = `transform ${UNDO_MS}ms linear`; bar.style.transform = 'scaleX(0)';
+  requestAnimationFrame(() => el.classList.add('show'));
+}
+function hideUndo() { const el = $('#undo'); if (el) el.classList.remove('show'); }
+function softDelete(msg, apply, restore, commit) {
+  finishDelete();
+  apply(); save(); render();
+  pendingDel = { restore, commit }; clearTimeout(undoTimer); undoTimer = setTimeout(finishDelete, UNDO_MS);
+  showUndo(msg);
+}
+function finishDelete() { clearTimeout(undoTimer); const p = pendingDel; pendingDel = null; hideUndo(); if (p && p.commit) { try { p.commit(); } catch (e) { console.warn('VeriTrip: delete', e); } } }
+function undoDelete() { clearTimeout(undoTimer); const p = pendingDel; pendingDel = null; hideUndo(); if (!p) return; p.restore(); save(); render(); toast('Restored'); }
+function softDeleteExpense(id) {
+  const i = db.expenses.findIndex(e => e.id === id); if (i < 0) return; const e = db.expenses[i];
+  softDelete('Expense deleted', () => { db.expenses = db.expenses.filter(x => x.id !== id); },
+    () => { if (!db.expenses.some(x => x.id === id)) db.expenses.splice(Math.min(i, db.expenses.length), 0, e); },
+    () => { if (!db.expenses.some(x => x.id === id)) delExpFiles(e); });
+}
+function softDeleteTrip(t, withExp) {
+  const ti = db.trips.indexOf(t); if (ti < 0) return;
+  const linked = db.expenses.filter(e => e.tripId === t.id); const idx = linked.map(e => db.expenses.indexOf(e));
+  const back = () => { if (!db.trips.some(x => x.id === t.id)) db.trips.splice(Math.min(ti, db.trips.length), 0, t); };
+  if (withExp) softDelete(`Trip and ${plural(linked.length, 'expense')} deleted`,
+    () => { db.expenses = db.expenses.filter(e => e.tripId !== t.id); db.trips = db.trips.filter(x => x !== t); state.tab = 'trips'; state.tripsMode = 'home'; },
+    () => { back(); linked.forEach((e, k) => { if (!db.expenses.includes(e)) db.expenses.splice(Math.min(idx[k], db.expenses.length), 0, e); }); },
+    () => linked.forEach(e => { if (!db.expenses.includes(e)) delExpFiles(e); }));
+  else softDelete('Trip deleted',
+    () => { linked.forEach(e => { e.tripId = null; }); db.trips = db.trips.filter(x => x !== t); state.tab = 'trips'; state.tripsMode = 'home'; },
+    () => { back(); linked.forEach(e => { if (e.tripId == null) e.tripId = t.id; }); }, null);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') finishDelete(); });
+window.addEventListener('pagehide', () => finishDelete());
 function editExpense(id) { const e = db.expenses.find(x => x.id === id); if (e) openExpenseEditor({ ...e }, { isNew: false }); }
 function confCls(c) { return c == null ? '' : c >= 0.75 ? ' c-high' : c > 0 ? ' c-low' : ' c-none'; }
 function confTag(c) { return c == null ? '' : c >= 0.75 ? '' : c > 0 ? '<span class="cf" style="color:var(--orange)">check</span>' : '<span class="cf" style="color:var(--red)">not found</span>'; }
@@ -2693,9 +2793,9 @@ function openExpenseEditor(x, opt = {}) {
     ${attsHTML(edAttsInit, 'ed-atts')}
     <div class="bk-up" id="ed-attbox" style="margin-top:10px"><div class="bk-up-t">${icon('doc', 's')} ${opt.preview || edAttsInit.length ? 'Add another bill or invoice' : 'Attach bills or invoices'}</div><div class="muted small" style="margin:2px 0 10px">Camera, photos or PDF — add as many as you need${opt.preview ? ' (the scanned receipt above is kept)' : ''}</div>${fileChips(false)}<div class="bk-prog hidden" data-prog><div class="spinner sm"></div><span data-msg>Adding…</span></div></div>
     ${ex && ex.text ? `<details class="raw"><summary>Show recognised text</summary><pre>${esc(ex.text.slice(0, 5000))}</pre></details>` : ''}
-    ${!opt.isNew ? `<div class="group" style="margin-top:24px"><button class="row tap" id="ed-del"><span class="body" style="color:var(--red);text-align:center">Delete expense</span></button></div>` : ''}
+    ${!opt.isNew ? `<div class="group" style="margin-top:24px"><button class="row tap has-icon" id="ed-dup"><span class="ico" style="background:#007aff">${icon('plus')}</span><span class="body"><div class="t" style="color:var(--blue)">Duplicate expense</div><div class="st">Same details, today's date, no bills</div></span></button><button class="row tap has-icon" id="ed-del"><span class="ico" style="background:#ff3b30">${icon('trash')}</span><span class="body"><div class="t" style="color:var(--red)">Delete expense</div></span></button></div>` : ''}
     ${opt.queueLeft ? `<div style="margin-top:14px"><button class="btn gray" id="ed-skip">Skip this file</button></div>` : ''}`;
-  openSheet({ title: opt.isNew ? (ex ? 'Review receipt' : 'New expense') : 'Edit expense', left: { label: 'Cancel', fn: () => { closeSheet(); if (opt.onCancel) opt.onCancel(); } }, right: { label: opt.isNew ? 'Add' : 'Save', fn: () => {} }, body,
+  openSheet({ title: opt.isNew ? (ex ? 'Review receipt' : opt.duplicate ? 'Duplicate expense' : 'New expense') : 'Edit expense', left: { label: 'Cancel', fn: () => { closeSheet(); if (opt.onCancel) opt.onCancel(); } }, right: { label: opt.isNew ? 'Add' : 'Save', fn: () => {} }, body,
     onMount: b => {
       $('#sheet-primary').onclick = () => saveIt();
       const paidIn = $('#ed-paid', b), paidC = $('#ed-paidc', b); const paidVals = () => { const v = parseAmtStr(paidIn.value, paidC.value); return v > 0 ? { paidAmt: v, paidCur: paidC.value } : {}; };
@@ -2740,7 +2840,8 @@ function openExpenseEditor(x, opt = {}) {
       bindFileInputs($('#ed-attbox', b), async fs => { const box = $('#ed-attbox', b), pr = $('[data-prog]', box), msg = $('[data-msg]', box); pr.classList.remove('hidden');
         for (const [i, f] of fs.entries()) { msg.textContent = fs.length > 1 ? `Adding ${i + 1} of ${fs.length}…` : 'Adding…'; try { edAtts.push(newAtt({ fileRec: await quickFileRec(f) }, 'Bill / invoice')); } catch (err) { console.warn(err); toast('Could not add ' + (f.name || 'the file'), 'warn'); } }
         pr.classList.add('hidden'); edDraw(); });
-      $('#ed-del', b) && ($('#ed-del', b).onclick = () => confirmSheet('Delete expense?', `${x.merchant || 'This expense'} · ${fmt(x.amount, x.currency)}`, 'Delete', () => { delExpFiles(db.expenses.find(e => e.id === x.id) || x); db.expenses = db.expenses.filter(e => e.id !== x.id); save(); render(); toast('Expense deleted'); }));
+      $('#ed-dup', b) && ($('#ed-dup', b).onclick = () => { const src = db.expenses.find(e => e.id === x.id) || x; closeSheet(); setTimeout(() => duplicateExpense(src), 340); });
+      $('#ed-del', b) && ($('#ed-del', b).onclick = () => confirmSheet('Delete expense?', `${x.merchant || 'This expense'} · ${fmt(x.amount, x.currency)}`, 'Delete', () => softDeleteExpense(x.id)));
       $('#ed-skip', b) && ($('#ed-skip', b).onclick = () => { closeSheet(); if (opt.onDone) opt.onDone(); });
       if (opt.isNew && !ex) setTimeout(() => amt.focus(), 350);
       async function saveIt() {
@@ -3214,21 +3315,89 @@ async function exportBackup() {
   const ids = [...db.expenses.flatMap(expFileIds), ...financeFileIds(), ...db.reports.flatMap(r => (r.photos || []).map(p => p.id))];
   for (const id of ids) { const r = await Files.get(id); if (r && r.blob) files[id] = { type: r.type, name: r.name, data: await blobToDataUrl(r.blob), thumb: r.thumb || null }; }
   const copy = JSON.parse(JSON.stringify(db)); copy.settings.ai.key = '';
-  download(`VeriTrip-backup-${todayISO()}.json`, JSON.stringify({ app: 'VeriTrip', version: 3, exportedAt: new Date().toISOString(), db: copy, files }), 'application/json');
+  const ok = await download(`VeriTrip-backup-${todayISO()}.json`, JSON.stringify({ app: 'VeriTrip', version: 3, exportedAt: new Date().toISOString(), db: copy, files }), 'application/json');
+  if (ok === false) return;
+  db.settings.lastBackupAt = new Date().toISOString(); save();   /* v4.5.6 */
   toast('Backup exported (API key not included)');
+  if (state.tab === 'settings') renderSettings();
 }
+/* v4.5.6 — "Last backup" line + gentle reminder after 14 days (or never, once there are trips) */
+function backupStatus() {
+  const at = db.settings.lastBackupAt; const t = at ? new Date(at) : null;
+  if (!t || isNaN(t)) return { text: db.trips.length + db.expenses.length ? 'Never backed up' : 'JSON file incl. receipt images', stale: db.trips.length > 0, days: null };
+  const mid = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const d = Math.max(0, Math.round((mid(new Date()) - mid(t)) / 864e5));
+  const rel = d === 0 ? 'today' : d === 1 ? 'yesterday' : d < 14 ? d + ' days ago' : d < 60 ? Math.round(d / 7) + ' weeks ago' : Math.round(d / 30) + ' months ago';
+  const iso = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
+  return { text: 'Last backup: ' + rel + (d > 1 ? ' · ' + fmtD(iso, { day: 'numeric', month: 'short', year: 'numeric' }) : ''), stale: d > 14, days: d };
+}
+function backupCounts(d, files) {
+  const fin = Object.values(d.finance && typeof d.finance === 'object' ? d.finance : {}).reduce((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
+  return { trips: (d.trips || []).length, expenses: (d.expenses || []).length, bills: Object.keys(files || {}).length, fin, reports: (d.reports || []).length };
+}
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/* v4.5.6 — restore: validate first, show what the file holds, ask, then replace with a snapshot to roll back to if anything fails */
 async function importBackup(file) {
+  let j;
   try {
-    const j = JSON.parse(await file.text());
-    if (!j.db && Array.isArray(j.trips)) { j.db = { trips: j.trips, expenses: j.expenses || [] }; if (j.currency && P.CURRENCIES[j.currency]) j.db.settings = { baseCurrency: j.currency }; }
-    if (!j.db || !Array.isArray(j.db.trips)) throw new Error('Not a VeriTrip backup');
-    const key = db.settings.ai.key; db = j.db; normalizeDB(); if (!db.settings.ai.key) db.settings.ai.key = key;
-    for (const [id, f] of Object.entries(j.files || {})) await Files.put(id, { blob: dataUrlToBlob(f.data), type: f.type, name: f.name, thumb: f.thumb });
-    save(); applyTheme(); go('trips', { tripsMode: 'home' }); toast(`Restored ${db.trips.length} trips, ${db.expenses.length} expenses${db.reports.length ? `, ${db.machines.length} machines, ${db.reports.length} reports` : ''}${db.finance.living.length + db.finance.invoices.length ? `, ${db.finance.living.length} living costs, ${db.finance.invoices.length} invoices` : ''}`); scheduleRates();
-  } catch (e) { toast('Restore failed: ' + e.message, 'warn'); }
+    j = JSON.parse(await file.text());
+    if (j && !j.db && Array.isArray(j.trips)) { j.db = { trips: j.trips, expenses: j.expenses || [] }; if (j.currency && P.CURRENCIES[j.currency]) j.db.settings = { baseCurrency: j.currency }; }
+    if (!j || !j.db || !dbShapeOk(j.db)) throw new Error('this is not a VeriTrip backup');
+    const files = j.files && typeof j.files === 'object' && !Array.isArray(j.files) ? j.files : {};
+    for (const [id, f] of Object.entries(files)) if (!f || typeof f.data !== 'string' || !/^data:[^,]*,/.test(f.data)) throw new Error('a receipt file in the backup is damaged (' + id + ')');
+    j.files = files;
+  } catch (e) { toast('Restore failed: ' + (e.message || e), 'warn'); return; }
+  const n = backupCounts(j.db, j.files), cur = dbRecovery ? null : backupCounts(db, {});
+  let when = ''; try { if (j.exportedAt) when = new Date(j.exportedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) {}
+  const item = (ic, color, label, val) => `<div class="row has-icon"><span class="ico" style="background:${color}">${icon(ic)}</span><span class="body"><div class="t">${label}</div></span><span class="muted">${val}</span></div>`;
+  openSheet({ title: 'Restore backup', left: { label: 'Cancel' }, body: `
+    <div class="rc-hero"><span class="rc-ic" style="background:var(--blue)">${icon('upload')}</span><h3>Replace current data with this backup?</h3>
+      <p class="muted" style="margin:0 6px 16px">${when ? 'Backup from ' + esc(when) + '. ' : ''}${cur ? `Everything now on this device (${plural(cur.trips, 'trip')}, ${plural(cur.expenses, 'expense')}) will be replaced.` : 'The unreadable data stays stored separately.'}</p></div>
+    <div class="ghead">In this backup</div><div class="group rs-sum">
+      ${item('suitcase', '#007aff', 'Trips', n.trips)}${item('receipt', '#34c759', 'Expenses', n.expenses)}${item('doc', '#ff9500', 'Bills &amp; receipts', n.bills)}
+      ${n.fin ? item('wallet', '#5856d6', 'Finance records', n.fin) : ''}${n.reports ? item('wrench', '#8e8e93', 'Service reports', n.reports) : ''}</div>
+    <div style="height:18px"></div><button class="btn danger" id="rs-ok">Replace with backup</button><div style="height:10px"></div><button class="btn gray" id="rs-no">Keep my current data</button>`,
+    onMount: b => { $('#rs-no', b).onclick = closeSheet; $('#rs-ok', b).onclick = () => { closeSheet(); setTimeout(() => restoreBackupData(j), 60); }; } });
+}
+async function restoreBackupData(j) {
+  finishDelete();
+  const prevJson = dbRecovery ? null : JSON.stringify(db), prevRecovery = dbRecovery, key = db.settings.ai.key, lastBk = db.settings.lastBackupAt;
+  const touched = [];
+  toast('Restoring…');
+  try {
+    const recs = Object.entries(j.files).map(([id, f]) => [id, { blob: dataUrlToBlob(f.data), type: f.type, name: f.name, thumb: f.thumb || null }]);   /* decode all files before touching storage */
+    if (prevJson) writeBak(prevJson);
+    for (const [id, rec] of recs) { const old = await Files.get(id); touched.push([id, old || null]); await Files.put(id, rec); }
+    db = JSON.parse(JSON.stringify(j.db)); normalizeDB(); if (!db.settings.ai.key) db.settings.ai.key = key;
+    if (lastBk && (!db.settings.lastBackupAt || lastBk > db.settings.lastBackupAt)) db.settings.lastBackupAt = lastBk;
+    dbRecovery = null;
+    if (!save()) throw new Error('storage is full');
+  } catch (e) {
+    for (const [id, old] of touched.reverse()) { try { if (old) await Files.put(id, old); else await Files.del(id); } catch (x) {} }
+    dbRecovery = prevRecovery;
+    if (prevJson) { db = JSON.parse(prevJson); lastGoodJson = prevJson; try { localStorage.setItem(KEY, prevJson); } catch (x) {} } else { db = defaultDB(); try { normalizeDB(); } catch (x) {} }
+    applyTheme(); render(); toast('Restore failed — your data was not changed (' + (e.message || e) + ')', 'warn'); return false;
+  }
+  applyTheme(); go('trips', { tripsMode: 'home' }); toast(`Restored ${db.trips.length} trips, ${db.expenses.length} expenses${db.reports.length ? `, ${db.machines.length} machines, ${db.reports.length} reports` : ''}${db.finance.living.length + db.finance.invoices.length ? `, ${db.finance.living.length} living costs, ${db.finance.invoices.length} invoices` : ''}`); scheduleRates();
+  return true;
 }
 
 /* ---------------- Print report ---------------- */
+/* v4.5.6 — Android WebView ignores window.print(): the app prints through Android's PrintManager (Save as PDF or a printer).
+   The print layout stays on until Android says the print job finished (window.__vtPrintDone). */
+function vtPrint(title) {
+  const A = window.VeriTripAndroid; let fin = false;
+  document.body.classList.add('printing');
+  const done = () => { if (fin) return; fin = true; document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); if (window.__vtPrintDone === done) window.__vtPrintDone = null; };
+  if (A && typeof A.printPage === 'function') {
+    window.__vtPrintDone = done;
+    setTimeout(() => { try { A.printPage(String(title || 'VeriTrip').replace(/[\\/:*?"<>|]+/g, ' ').trim()); } catch (e) { done(); toast('Could not open printing — ' + e.message, 'warn'); } }, 300);
+    setTimeout(done, 15 * 60e3);
+    return;
+  }
+  window.addEventListener('afterprint', done);
+  setTimeout(() => { window.print(); setTimeout(done, 1500); }, 250);
+}
 async function printReport(t) {
   const s = db.settings; const tot = tripTotals(t); const exps = expensesOf(t).sort((a, b) => a.date.localeCompare(b.date));
   const me = exps.filter(e => e.paidBy === 'me'), co = exps.filter(e => e.paidBy === 'company');
@@ -3244,10 +3413,7 @@ async function printReport(t) {
     ${co.length ? `<h2>Paid by the company (for reference, not claimed)</h2><table><tbody>${co.map(e => `<tr><td>${esc(fmtD(e.date, { day: '2-digit', month: 'short' }))}</td><td>${esc(e.merchant)}</td><td>${esc(catOf(e.category).label)}</td><td>${esc(e.paymentMethod)}</td><td class="r">${esc(e.amount ? fmt(e.amount, e.currency) : '')}</td></tr>`).join('')}</tbody></table>` : ''}
     <div class="sig"><div>Employee signature &amp; date</div><div>Approved by &amp; date</div></div>
     ${imgs.length ? `<div class="pb"></div><h2>Receipts</h2><div class="receipts">${imgs.join('')}</div>` : ''}`;
-  document.body.classList.add('printing');
-  const done = () => { document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done);
-  setTimeout(() => { window.print(); setTimeout(done, 1500); }, 250);
+  vtPrint('VeriTrip claim - ' + tripName(t));
 }
 
 /* ---------------- Sample data ---------------- */
@@ -3272,13 +3438,46 @@ function loadSample() {
   db.trips.push(...trips); db.expenses.push(...exps); db.settings.onboarded = true; save(); go('trips', { tripsMode: 'home' }); toast('Sample data loaded');
 }
 
+/* v4.5.6 — Android Back button: close the top layer first (file viewer → signature pad → confirm / sheet / editor), then step back a screen.
+   Returns true when handled, false at the root so Android can leave the app. */
+window.__vtHandleBack = function () {
+  try {
+    if (document.body.classList.contains('printing')) { if (window.__vtPrintDone) window.__vtPrintDone(); else document.body.classList.remove('printing'); return true; }
+    if (closeViewer()) return true;
+    const sp = document.getElementById('sigpad'); if (sp) { const c = sp.querySelector('#sp-cancel'); if (c) c.click(); else sp.remove(); return true; }
+    if (sheetOpen()) { const l = $('#sheet-h [data-k=l]'); if (l && l.textContent.trim()) l.click(); else closeSheet(); return true; }
+    const clickIf = sel => { const el = $(sel); if (el && el.offsetParent !== null) { el.click(); return true; } return false; };
+    const tab = state.tab;
+    if (tab === 'settings') { if (!clickIf('#set-back')) go(state.from && state.from !== 'settings' ? state.from : 'trips'); return true; }
+    if (tab === 'trip') { if (!clickIf('#tr-back')) go(state.from && state.from !== 'trip' ? state.from : 'trips'); return true; }
+    if (tab === 'svc') { if (!clickIf('#svc-back')) go(state.svcFrom || 'trips'); return true; }
+    if (tab === 'trips' && state.tripsMode === 'past') { if (!clickIf('#pt-back')) go('trips', { tripsMode: 'home' }); return true; }
+    if (tab !== 'trips' || (state.tripsMode && state.tripsMode !== 'home') || state.tripQuery) { go('trips', { tripsMode: 'home', tripQuery: '' }); return true; }
+    return false;
+  } catch (e) { console.warn('VeriTrip: back', e); return false; }
+};
+/* v4.5.6 — shown when the saved data could not be read and no last-good copy exists (read-only until the user chooses) */
+function showRecovery() {
+  if (!dbRecovery) return;
+  openSheet({ title: 'Your data', left: { label: 'Later' }, body: `<div class="rc-hero"><span class="rc-ic">${icon('warn')}</span><h3>We couldn't read your saved data</h3>
+      <p class="muted" style="margin:0 6px 18px">Nothing has been overwritten — a copy of it is kept safely on this device. VeriTrip stays read-only until you choose what to do.</p></div>
+    <button class="btn" id="rc-restore">${icon('upload', 's')} Restore from a backup file</button><div style="height:10px"></div>
+    <button class="btn gray" id="rc-save">${icon('download', 's')} Save the unreadable data</button><div style="height:10px"></div>
+    <button class="btn gray" id="rc-fresh" style="color:var(--red)">Start fresh</button>
+    <div class="foot" style="text-align:center;margin-top:12px">"Save" keeps a file you can send for help recovering it.</div>`,
+    onMount: b => {
+      $('#rc-restore', b).onclick = () => { closeSheet(); $('#f-backup').value = ''; $('#f-backup').click(); };
+      $('#rc-save', b).onclick = () => { let raw = ''; try { raw = localStorage.getItem(KEY_BAD) || localStorage.getItem(KEY) || ''; } catch (e) {} download(`VeriTrip-unreadable-data-${todayISO()}.json`, raw, 'application/json'); };
+      $('#rc-fresh', b).onclick = () => confirmSheet('Start fresh?', 'VeriTrip starts empty. The unreadable data stays stored separately on this device.', 'Start fresh', () => { dbRecovery = null; save(); render(); toast('Started fresh'); });
+    } });
+}
 /* ---------------- Init ---------------- */
 function init() {
   load(); applyTheme();
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
   $$('#tabbar button').forEach(b => b.onclick = () => go(b.dataset.tab, b.dataset.tab === 'trips' ? { tripsMode: 'home', tripQuery: '' } : {}));
   $('#backdrop').onclick = () => closeSheet();
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { if ($('#viewer').classList.contains('show')) { $('#viewer').classList.remove('show'); } else if (sheetOpen()) closeSheet(); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!closeViewer() && sheetOpen()) closeSheet(); } });
   window.addEventListener('scroll', onScroll, { passive: true });
   // swipe sheet down to close (mobile)
   let sy = null; const sh = $('#sheet');
@@ -3293,7 +3492,8 @@ function init() {
   document.addEventListener('dragover', e => { e.preventDefault(); });
   document.addEventListener('drop', e => { e.preventDefault(); const fs = [...(e.dataTransfer?.files || [])]; const ics = fs.find(f => /\.ics$/i.test(f.name)); if (ics) return importICS(ics); const docs = fs.filter(f => /^image\/|pdf/.test(f.type) || /\.pdf$/i.test(f.name)); if (docs.length) { pickCtx = {}; handleFiles(docs, null); } });
   render();
-  if (pendingToast) setTimeout(() => toast(pendingToast), 400);
+  if (pendingToast) setTimeout(() => toast(pendingToast, /could not be read/.test(pendingToast) ? 'warn' : undefined), 400);
+  if (dbRecovery) setTimeout(showRecovery, 500);
   moveInlinePreviews();
   if (db.settings.autoFx && (!db.fx.updatedAt || Date.now() - Date.parse(db.fx.updatedAt) > 12 * 3600e3)) refreshRates(false).then(ok => ok && render());
   window.PWA && PWA.init();
@@ -3852,7 +4052,8 @@ function attsHTML(list, id) {
   return `<div class="group atts${list.length ? '' : ' hidden'}" id="${id}" style="margin-top:10px">${list.map((a, k) => `<div class="docrow" style="margin:0;border-radius:0;box-shadow:none">${a.thumb ? `<img src="${a.thumb}" alt="">` : `<span class="ico" style="background:#ff9500">${icon('doc')}</span>`}<div class="body"><div class="t">${esc(a.name || 'Document')}</div><div class="st">${esc(a.note || (a.type === 'application/pdf' ? 'PDF' : 'Image'))}</div></div><button type="button" class="btn sm gray" data-att-view="${k}">View</button><button type="button" class="navbtn" data-att-del="${k}" aria-label="Remove">${icon('x', 's')}</button></div>`).join('')}</div>`;
 }
 function bindAtts(root, id, list, redraw) {
-  $$(`#${id} [data-att-view]`, root).forEach(b => b.onclick = async () => { const a = list[+b.dataset.attView]; if (a.fileRec) { const url = URL.createObjectURL(a.fileRec.blob); const vw = $('#viewer'); vw.innerHTML = `<button class="x">${icon('x')}</button>` + (a.type === 'application/pdf' ? `<iframe src="${url}"></iframe>` : `<img src="${url}">`); vw.classList.add('show'); vw.querySelector('.x').onclick = () => { vw.classList.remove('show'); vw.innerHTML = ''; }; } else showFile({ hasFile: true, id: a.id }); });
+  if (!$('#viewer').classList.contains('show')) setViewerUrl(null);   /* v4.5.6: re-render → drop the last preview URL */
+  $$(`#${id} [data-att-view]`, root).forEach(b => b.onclick = async () => { const a = list[+b.dataset.attView]; if (a.fileRec) { const url = URL.createObjectURL(a.fileRec.blob); setViewerUrl(url); const vw = $('#viewer'); vw.innerHTML = `<button class="x">${icon('x')}</button>` + (a.type === 'application/pdf' ? `<iframe src="${url}"></iframe>` : `<img src="${url}">`); vw.classList.add('show'); vw.querySelector('.x').onclick = () => { vw.classList.remove('show'); vw.innerHTML = ''; setViewerUrl(null); }; } else showFile({ hasFile: true, id: a.id }); });
   $$(`#${id} [data-att-del]`, root).forEach(b => b.onclick = () => { const a = list.splice(+b.dataset.attDel, 1)[0]; if (a && !a.fileRec) a._del = true, (list._removed = list._removed || []).push(a); redraw(); });
 }
 async function commitAtts(list) {
@@ -4274,10 +4475,7 @@ function printFinance(Y) {
     <h2>Living expenses</h2><table><thead><tr><th>Item</th><th>Category</th><th>Frequency</th><th class="r">Amount</th><th>Rate</th><th class="r">Year ${esc(B)}</th><th class="r">Paid ${esc(B)}</th></tr></thead><tbody>${liv.map(x => `<tr><td>${esc(x.l.name)}</td><td>${esc(livCat(x.l.category).label)}</td><td>${esc(FREQS[x.l.freq].label)}${x.occ.length > 1 ? ' ×' + x.occ.length : ''}</td><td class="r">${esc(fmt(x.l.amount, x.l.currency))}</td><td class="note">${rate(x.l, x.l.currency)}</td><td class="r">${esc(fmtBase(x.total))}</td><td class="r">${esc(fmtBase(x.paid))}</td></tr>`).join('') || '<tr><td colspan="7">None</td></tr>'}</tbody><tfoot><tr><td colspan="5">Total</td><td class="r">${esc(fmtBase(S.livBudget))}</td><td class="r">${esc(fmtBase(S.livPaid))}</td></tr></tfoot></table>
     <h2>Invoices &amp; payments</h2><table><thead><tr><th>No.</th><th>Client</th><th>Date</th><th>Due</th><th>Status</th><th class="r">Amount</th><th class="r">Received</th><th class="r">Received ${esc(B)}</th></tr></thead><tbody>${inv.map(i => { const got = i.payments.filter(p => p.date.startsWith(String(Y))).reduce((t, p) => t + (payUsd(i, p) || 0), 0); return `<tr><td>${esc(i.number)}</td><td>${esc(clientName(i.clientId))}</td><td>${esc(fdate(i.date, true))}</td><td>${esc(i.due ? fdate(i.due, true) : '—')}</td><td>${esc(STATUS[invStatus(i)].label)}${invReceived(i) && invStatus(i) !== 'paid' ? ' (partial)' : ''}</td><td class="r">${esc(fmt(i.amount, i.currency))}</td><td class="r">${esc(fmt(invReceived(i), i.currency))}</td><td class="r">${esc(fmtBase(got))}</td></tr>`; }).join('') || '<tr><td colspan="8">None</td></tr>'}</tbody><tfoot><tr><td colspan="7">Received in ${Y}</td><td class="r">${esc(fmtBase(S.income))}</td></tr></tfoot></table>
     <div class="note">Rates: transaction-date rates (currency-api / ECB) when available; XOF/XAF at the fixed peg of 655.957 per EUR; rates you entered are kept as entered.</div>`;
-  document.body.classList.add('printing');
-  const done = () => { document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done);
-  setTimeout(() => { window.print(); setTimeout(done, 1500); }, 250);
+  vtPrint('VeriTrip finance ' + Y);
 }
 function financeFileIds() { const F = FIN(); return [...F.living.flatMap(l => l.atts || []), ...F.invoices.flatMap(i => [...(i.atts || []), ...i.payments.flatMap(p => p.atts || [])])].map(a => a.id); }
 
@@ -4310,7 +4508,7 @@ function localLivSheet(l) { // tap on a living item that comes from a local expe
   actionSheet(`${l.name} · ${fmt(l.amount, l.currency)}`, [
     ...(hasRcpt(e) ? [{ icon: 'doc', color: '#5856d6', label: rcptCount(e) > 1 ? `View bills (${rcptCount(e)})` : 'View receipt', fn: () => viewExpFiles(e) }] : []),
     { icon: 'pencil', color: '#007aff', label: 'Edit expense', sub: 'Changes here update Finance → Living', fn: () => editExpense(e.id) },
-    { icon: 'trash', color: '#ff3b30', label: 'Delete expense', sub: 'Also removes it from Living expenses', fn: () => confirmSheet('Delete expense?', `${l.name} · ${fmt(l.amount, l.currency)}`, 'Delete', () => { delExpFiles(e); db.expenses = db.expenses.filter(x => x.id !== e.id); save(); render(); toast('Deleted'); }) }]);
+    { icon: 'trash', color: '#ff3b30', label: 'Delete expense', sub: 'Also removes it from Living expenses', fn: () => confirmSheet('Delete expense?', `${l.name} · ${fmt(l.amount, l.currency)}`, 'Delete', () => softDeleteExpense(e.id)) }]);
 }
 
 /* ===================== VeriTrip 3.7 — Clients · Machines · Service reports (data + client/machine screens) ===================== */
@@ -5379,9 +5577,14 @@ function billHeader(b) {
   return `Bill ${b.n} · ${l.kind || l.item} · ${b.where} · ${rptDMY(l.date)} · ${amt}`;
 }
 const fmtPlain = (v, c) => v == null ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: curDec(c), maximumFractionDigits: curDec(c) });
+async function mainRcpt(e) {   /* only the legacy receipt stored under e.id (or its inline preview) */
+  if (e.hasFile) { const r = await Files.get(e.id); if (r && r.blob) return r; }
+  if (e.previewDataUrl) { const blob = dataUrlToBlob(e.previewDataUrl); return { blob, type: blob.type, name: e.fileName, thumb: e.previewDataUrl }; }
+  return null;
+}
 async function billSources(f) {   /* → [{ kind:'img', blob } | { kind:'pdf', doc, page }] without rendering yet */
   let rec = null;
-  if (f.exp) rec = await getFile(f.exp); else if (f.att) rec = await Files.get(f.att.id);
+  if (f.exp) rec = await mainRcpt(f.exp); else if (f.att) rec = await Files.get(f.att.id);   /* v4.5.6: no fallback to the first extra bill (it is listed on its own) */
   if (!rec || !rec.blob) return [];
   const isPdf = rec.type === 'application/pdf' || /\.pdf$/i.test(rec.name || '');
   if (!isPdf) return [{ kind: 'img', blob: rec.blob }];
