@@ -1813,7 +1813,7 @@ const uid = p => p + '-' + Date.now().toString(36).toUpperCase() + Math.random()
 const addDays = P.addDays, daysBetween = P.daysBetween;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-const APP_VERSION = '4.5.7';
+const APP_VERSION = '4.5.8';
 const LIB = Object.assign({
   tess: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
   pdf: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
@@ -5265,7 +5265,7 @@ function reportsListHTML(q, f) {
 function renderReportsList() {
   const v = $('#v-svc'); const f = state.svcF || 'all'; const need = partsToOrder().length;
   v.innerHTML = svcNav('Service reports', `<button class="navbtn circle" id="rl-csv" aria-label="Export CSV">${icon('download')}</button>`) + `<div class="ltitle">Service reports</div><div class="lsub">${db.reports.length} report${db.reports.length === 1 ? '' : 's'}</div>
-    ${searchBox('svc-q', 'Search no., client, model, work done…', state.svcQ)}<div class="chips">${[['all', 'All'], ['draft', 'Drafts'], ['final', 'Final']].map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+    ${searchBox('svc-q', 'Search site, serial no., client…', state.svcQ)}<div class="chips">${[['all', 'All'], ['draft', 'Drafts'], ['final', 'Final']].map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
     <div id="svc-list">${reportsListHTML(state.svcQ, f)}</div>
     <div class="group" style="margin-top:18px"><button class="row tap has-icon" id="rl-parts"><span class="ico" style="background:#ff9500">${icon('wrench')}</span><span class="body"><div class="t">Parts to order</div><div class="st">${need ? `${need} part${need === 1 ? '' : 's'} waiting` : 'Nothing waiting'}</div></span>${icon('chevR', 's chev')}</button></div>`;
   $('#svc-back', v).onclick = svcBack; $('#rl-csv', v).onclick = exportReportsCSV; $('#rl-parts', v).onclick = partsSheet;
@@ -5333,7 +5333,8 @@ const SR_X = { mod: { CT: [70.3, 194.8], MR: [98.9, 194.8], US: [131.1, 194.8], 
    Anything outside that set (e.g. Arabic, Cyrillic) is replaced by '?'. */
 const pdfTxt = s => String(s ?? '').replace(/[\u00A0\u202F\u2009\u2007]/g, ' ').replace(/\t/g, '  ').replace(/\r/g, '').replace(/[\u2212]/g, '-')
   .replace(/[^\n\x20-\x7E\u00A1-\u00FF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]+/g, '?');
-const pdfNum = n => n == null || n === '' || !isFinite(n) ? '' : Number(n).toLocaleString('en-US');
+let PDF_FR = false;   /* v4.5.8: French number format while a French report PDF is built */
+const pdfNum = n => n == null || n === '' || !isFinite(n) ? '' : Number(n).toLocaleString(PDF_FR ? 'fr-FR' : 'en-US');
 const pdfDMY = iso => iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '';
 function imgSize(src) { return new Promise(res => { const im = new Image(); im.onload = () => res({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res(null); im.src = src; }); }
 async function reportPhotoData(p) { try { const f = await Files.get(p.id); if (f && f.blob) return await blobToDataUrl(f.blob); } catch (e) {} return p.thumb || null; }
@@ -5351,7 +5352,7 @@ function srView(r) {
   const req = (r.parts || []).filter(p => p.required), used = (r.parts || []).filter(p => !p.required);
   const outcome = srOutcomeOf(r);
   return {
-    no: r.no + (r.final ? '' : ' (draft)'), date: pdfDMY(r.date), visit: r.visitNo == null || r.visitNo === '' ? '' : String(r.visitNo),
+    no: r.no + (r.final ? '' : (r._fr ? ' (brouillon)' : ' (draft)')), date: pdfDMY(r.date), visit: r.visitNo == null || r.visitNo === '' ? '' : String(r.visitNo),
     client: s.client || '', dept: r.dept || '', address: s.address || '', city: [s.city, s.country].filter(Boolean).join(', '), contact: s.contact || '', mobile: s.phone || '', email: s.email || '',
     mod: s.type || '', modOther: s.type === 'OT' ? (s.modalityOther || '') : '', model: [s.model, s.notes ? '(' + s.notes + ')' : ''].filter(Boolean).join(' '), serial: s.serial || '', software: s.software || '', install: pdfDMY(s.installDate),
     cov: srCoverageOf(r), contractNo: r.contractNo || '',
@@ -5367,8 +5368,14 @@ function srView(r) {
   };
 }
 
-async function buildReportPdf(r) {
+async function buildReportPdf(r, lang) {
+  lang = lang === 'fr' ? 'fr' : 'en'; const L = t => lang === 'fr' && RPT_FR[t] ? RPT_FR[t] : t;   /* v4.5.8 */
+  PDF_FR = lang === 'fr'; if (lang === 'fr') r = { ...r, _fr: true };
+  try { return await buildReportPdfBody(r, lang); } finally { PDF_FR = false; }
+}
+async function buildReportPdfBody(r, lang) {
   await loadScript(LIB.jspdf); const { jsPDF } = window.jspdf;
+  lang = lang === 'fr' ? 'fr' : 'en'; const L = t => lang === 'fr' && RPT_FR[t] ? RPT_FR[t] : t;
   const T = pdfTxt, s = r.snap || {}, B = reportBrand(), V = srView(r);
   const doc = new jsPDF({ unit: 'pt', format: 'a4', compress: true }); doc.setProperties({ title: `${r.no} - ${s.client || ''}`, author: r.engineer || '', subject: 'Service report (Form TMSP-SR-01 Rev. 02)', creator: 'VeriTrip' });
   const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight();
@@ -5377,12 +5384,44 @@ async function buildReportPdf(r) {
   const W = (t, f, sz) => { font(f, sz); return doc.getTextWidth(T(t)); };
   const fit = (txt, maxW, f, sz, min) => { txt = T(txt); let z = sz; while (z > min && W(txt, f, z) > maxW) z -= 0.25; let cut = false; if (W(txt, f, z) > maxW) { cut = true; while (txt.length > 1 && W(txt + '...', f, z) > maxW) txt = txt.slice(0, -1); txt += '...'; } return { txt, z, cut }; };
   const over = [];                                                         /* content that goes to the Annex */
-  const VSZ = 8;                                                           /* value text size */
+  const VSZ = 9.5;                                                          /* value text size (v4.5.8: was 8) */
 
   /* --- the printed form --- */
+  /* v4.5.8: space each row of tick boxes to fit the (bigger) labels, in both languages */
+  const CX = Object.fromEntries(Object.entries(SR_X).map(([g, o]) => [g, { ...o }]));
+  const flowText = new Map(), flowBox = new Map(); let otherAt = {};
+  {
+    const groups = [
+      ['mod', 'Modality:', 30, V.modOther ? 430 : 565, [['CT', 'CT'], ['MR', 'MRI'], ['US', 'Ultrasound'], ['XA', 'Angio / Cath Lab'], ['XR', 'X-Ray'], ['OT', 'Other:']]],
+      ['cov', null, 32.3, 261, [['warranty', 'Warranty'], ['contract', 'Service Contract'], ['billable', 'Billable / Chargeable']]],
+      ['job', 'Call Type:', 30, V.jobOther ? 470 : 565, [['cm', 'Corrective (Breakdown)'], ['pm', 'Preventive Maintenance'], ['inst', 'Installation'], ['app', 'Application'], ['insp', 'Inspection'], ['other', 'Other:']]],
+      ['arr', 'System Status on Arrival:', 30, 565, [['down', 'Down'], ['partial', 'Partially Operational'], ['up', 'Operational']]],
+      ['out', 'Status after Service:', 30, 565, [['up', 'Fully Operational'], ['partial', 'Partially Operational'], ['parts', 'Down: Awaiting Parts'], ['revisit', 'Down: Further Visit Required']]]
+    ];
+    for (const [g, head, start, end, opts] of groups) {
+      const firstY = SR_X[g][opts[0][0]][1];
+      const near = e => Math.abs(e[2] - (firstY + 6)) < 2.5;
+      const hi = head ? SR_FORM.txt.findIndex(e => e[0] === head && near(e)) : -1;
+      const idx = opts.map(([, t]) => SR_FORM.txt.findIndex(e => e[0] === t && near(e)));
+      let factor = 1.2; const gap = 8;
+      const width = (i, f) => { const e = SR_FORM.txt[i]; return W(L(e[0]), e[3], e[4] * f); };
+      const total = () => (hi >= 0 ? width(hi, factor) + 6 : 0) + idx.reduce((n, i) => n + 9.5 + width(i, factor), 0) + gap * (idx.length - 1);
+      while (start + total() > end && factor > 0.7) factor -= 0.05;
+      let x = start;
+      if (hi >= 0) { flowText.set(hi, { x, z: SR_FORM.txt[hi][4] * factor }); x += width(hi, factor) + 6; }
+      opts.forEach(([k], n) => {
+        const old = SR_X[g][k], i = idx[n];
+        CX[g][k] = [x, old[1]]; flowBox.set(old.join(','), [x, old[1]]);
+        x += 9.5; flowText.set(i, { x, z: SR_FORM.txt[i][4] * factor });
+        x += width(i, factor) + gap;
+      });
+      otherAt[g] = x - gap + 4;
+    }
+  }
   const fill = c => doc.setFillColor(...SR_C[c]), stroke = (c, w) => { doc.setDrawColor(...SR_C[c]); doc.setLineWidth(w); };
-  for (const o of SR_FORM.ops) {
-    const k = o[0];
+  for (const o0 of SR_FORM.ops) {
+    const k = o0[0];
+    const o = k === 'c' && flowBox.has([o0[1], o0[2]].join(',')) ? [k, flowBox.get([o0[1], o0[2]].join(','))[0], o0[2], o0[3], o0[4]] : o0;
     if (k === 'b') { stroke('G', 0.6); doc.rect(o[1], o[2], o[3], o[4], 'S'); }
     else if (k === 'c') { fill('W'); stroke('G', 0.6); doc.rect(o[1], o[2], o[3], o[4], 'FD'); }
     else if (k === 'h') { fill('H'); stroke('G', 0.6); doc.rect(o[1], o[2], o[3], o[4], 'FD'); }
@@ -5390,42 +5429,59 @@ async function buildReportPdf(r) {
     else if (k[0] === 's') { stroke(k.slice(1), o[1]); doc.rect(o[2], o[3], o[4], o[5], 'S'); }
     else if (k[0] === 'l') { stroke(k.slice(1), o[1]); doc.line(o[2], o[3], o[4], o[5]); }
   }
-  for (const [t, x, y, f, sz, c] of SR_FORM.txt) { font(f, sz, c); doc.text(T(t), x, y); }
+  /* v4.5.8: bigger labels (x1.2), French labels when asked; a label never runs into the next label on its line or past the form edge */
+  { const LT = SR_FORM.txt;
+    LT.forEach(([t, x, y, f, sz, c], i) => {
+      const txt = T(L(t));
+      if (flowText.has(i)) { const fl = flowText.get(i); font(f, fl.z, c); doc.text(txt, fl.x, y); return; }
+      let z = Math.round(sz * 1.2 * 10) / 10;
+      let lim = t === 'SERVICE REPORT' ? 462 : 569.3;
+      for (const o of LT) { if (o !== LT[i] && o[1] > x + 2 && Math.abs(o[2] - y) < 3.5) lim = Math.min(lim, o[1] - 3); }
+      for (const o of SR_FORM.ops) {
+        if (o[0] === 'b' && x >= o[1] && x < o[1] + o[3] && y > o[2] && y <= o[2] + o[4]) lim = Math.min(lim, o[1] + o[3] - 2);
+        if (o[0] === 'c' && o[1] > x && y > o[2] && y < o[2] + o[4] + 2 && !flowBox.has([o[1], o[2]].join(','))) lim = Math.min(lim, o[1] - 1.5);
+      }
+      font(f, z, c); while (z > (t === 'SERVICE REPORT' ? 9 : sz * 0.75) && doc.getTextWidth(txt) > lim - x) { z -= 0.2; font(f, z, c); }
+      doc.text(txt, x, y);
+    }); }
   /* header: company name + subtitle from Settings (the form prints "TMSP" / "Trading Medical Systems Private Co. Ltd."), logo box on the right */
   if (B.name) { const f = fit(B.name, 170, 'tb', 20, 9); font('tb', f.z, 'R'); doc.text(f.txt, 38, 42); }
   if (B.sub) { const f = fit(B.sub, 175, 'tb', 7.6, 5); font('tb', f.z, 'N'); doc.text(f.txt, 38, 53); }
   if (B.logo) { const z = B.logo === TMSP_LOGO ? TMSP_LOGO_PX : await imgSize(B.logo); if (z) { const bw = 96, bh = 42, k = Math.min(bw / z.w, bh / z.h), w = z.w * k, h = z.h * k;
     try { doc.addImage(B.logo, /^data:image\/png/.test(B.logo) ? 'PNG' : 'JPEG', 466.3 + (bw - w) / 2, 20 + (bh - h) / 2, w, h, undefined, 'FAST'); } catch (e) { console.error('logo', e); } } }
-  font('b', 7, 'N'); doc.text('CUSTOMER REPRESENTATIVE', (102.1 + 335.7) / 2, 691.5, { align: 'center' });
-  doc.text(T(((B.name || 'TMSP') + ' SERVICE ENGINEER').toUpperCase()), (335.7 + 569.3) / 2, 691.5, { align: 'center' });
+  font('b', 8.2, 'N'); doc.text(L('CUSTOMER REPRESENTATIVE'), (102.1 + 335.7) / 2, 691.5, { align: 'center' });
+  font('b', 8.2, 'N'); doc.text(T(((B.name || 'TMSP') + ' ' + L('SERVICE ENGINEER')).toUpperCase()), (335.7 + 569.3) / 2, 691.5, { align: 'center' });
 
   /* --- values --- */
-  const put = (key, val, opt = {}) => { if (val === '' || val == null) return; const [x0, y0, x1, y1] = SR_F[key]; const f = fit(val, x1 - x0 - 3, opt.f || 'n', opt.sz || VSZ, 5.5); font(opt.f || 'n', f.z, 'V'); doc.text(f.txt, opt.center ? (x0 + x1) / 2 : x0 + 1.5, y1 - 2.2, opt.center ? { align: 'center' } : {}); if (f.cut && opt.annex) over.push(opt.annex); };
+  const put = (key, val, opt = {}) => { if (val === '' || val == null) return; let [x0, y0, x1, y1] = SR_F[key];
+    if (key === 'modOther' && otherAt.mod) x0 = Math.min(otherAt.mod, x1 - 60); if (key === 'jobOther' && otherAt.job) x0 = Math.min(otherAt.job, x1 - 60); const f = fit(val, x1 - x0 - 3, opt.f || 'n', opt.sz || VSZ, 6); const vy = Math.min(y1 - 1.2, y1 - 2.2 + ((opt.sz || VSZ) - 8) * 0.25);   /* v4.5.8: bigger values, kept inside the box */ font(opt.f || 'n', f.z, 'V'); doc.text(f.txt, opt.center ? (x0 + x1) / 2 : x0 + 1.5, vy, opt.center ? { align: 'center' } : {}); if (f.cut && opt.annex) over.push(opt.annex); };
   const tick = (xy, sz = 6.9) => { if (!xy) return; const [x, y] = xy; doc.setDrawColor(...SR_C.V); doc.setLineWidth(1.1); doc.setLineCap('round'); doc.setLineJoin('round');
     doc.lines([[sz * 0.24, sz * 0.27], [sz * 0.44, sz * -0.62]], x + sz * 0.17, y + sz * 0.52, [1, 1], 'S', false); doc.setLineCap('butt'); doc.setLineJoin('miter'); };
   put('no', V.no, { f: 'b' }); put('date', V.date); put('visit', V.visit);
   put('client', V.client, { f: 'b' }); put('dept', V.dept); put('address', V.address); put('city', V.city); put('contact', V.contact); put('mobile', V.mobile); put('email', V.email);
-  tick(SR_X.mod[V.mod]); put('modOther', V.modOther); put('model', V.model); put('serial', V.serial); put('software', V.software); put('install', V.install);
-  tick(SR_X.cov[V.cov]); put('contractNo', V.contractNo); put('counter', V.counter); put('helium', V.helium);
-  tick(SR_X.job[V.job]); put('jobOther', V.jobOther); tick(SR_X.arr[V.arr]);
+  tick(CX.mod[V.mod]); put('modOther', V.modOther); put('model', V.model); put('serial', V.serial); put('software', V.software); put('install', V.install);
+  tick(CX.cov[V.cov]); put('contractNo', V.contractNo); put('counter', V.counter); put('helium', V.helium);
+  tick(CX.job[V.job]); put('jobOther', V.jobOther); tick(CX.arr[V.arr]);
   /* multi-line boxes: 8 pt; shrink to 6.5 pt if needed; still too long → "... (see Annex)" and the full text on the Annex */
   const para = (key, txt, name) => {
     txt = T(txt || '').trim(); if (!txt) return; const [x0, y0, x1, y1] = SR_F[key]; const maxW = x1 - x0 - 4, avail = y1 - y0 - 2;
-    let sz = VSZ, lines; for (; sz >= 6.5; sz -= 0.5) { font('n', sz); lines = doc.splitTextToSize(txt, maxW); if (lines.length * sz * 1.2 <= avail) break; }
-    sz = Math.max(sz, 6.5); font('n', sz, 'V'); lines = doc.splitTextToSize(txt, maxW); const cap = Math.floor(avail / (sz * 1.2));
-    if (lines.length > cap) { lines = lines.slice(0, cap); let last = lines[cap - 1]; const mk = ' ... (see Annex)'; while (last.length > 1 && doc.getTextWidth(last + mk) > maxW) last = last.slice(0, -1); lines[cap - 1] = last + mk; over.push(name); }
-    lines.forEach((ln, i) => doc.text(ln, x0 + 2, y0 + 1 + sz * 0.95 + i * sz * 1.2));
+    let sz = 10.5, lines; for (; sz >= 8; sz -= 0.5) {   /* v4.5.8: was 8 → 6.5 */ font('n', sz); lines = doc.splitTextToSize(txt, maxW); if (lines.length * sz * 1.2 <= avail) break; }
+    sz = Math.max(sz, 8); font('n', sz, 'V'); lines = doc.splitTextToSize(txt, maxW); let lh = sz * 1.2; const cap = Math.floor(avail / lh);
+    if (lines.length > cap && sz > 7) { for (sz = 7.5; sz >= 7; sz -= 0.5) { font('n', sz, 'V'); lines = doc.splitTextToSize(txt, maxW); lh = sz * 1.2; if (lines.length * lh <= avail) break; } sz = Math.max(sz, 7); font('n', sz, 'V'); lines = doc.splitTextToSize(txt, maxW); lh = sz * 1.2; }
+    const cap2 = Math.floor(avail / lh);
+    if (lines.length > cap2) { lines = lines.slice(0, cap2); let last = lines[cap2 - 1]; const mk = lang === 'fr' ? ' ... (voir annexe)' : ' ... (see Annex)'; while (last.length > 1 && doc.getTextWidth(last + mk) > maxW) last = last.slice(0, -1); lines[cap2 - 1] = last + mk; over.push(name); }
+    lines.forEach((ln, i) => doc.text(ln, x0 + 2, y0 + 1 + sz * 0.95 + i * lh));
   };
   para('fault', V.fault, 'fault'); para('diagnosis', V.diagnosis, 'diagnosis'); para('work', V.work, 'work');
   /* parts tables: 5 rows each; more than 5 → 4 rows + "+ n more, see Annex" */
   const rowsOf = (list, key) => { if (list.length <= 5) return list; over.push(key); return list.slice(0, 4).concat([{ more: list.length - 4 }]); };
-  const cellTxt = (txt, x0, x1, base, center, key) => { if (txt === '' || txt == null) return; const f = fit(String(txt), x1 - x0 - 3, 'n', 7.4, 5.2); font('n', f.z, 'V'); doc.text(f.txt, center ? (x0 + x1) / 2 : x0 + 1.5, base, center ? { align: 'center' } : {}); if (f.cut) over.push(key); };
-  rowsOf(V.used, 'used').forEach((p, i) => { const base = 494.4 + i * 15; if (p.more) { font('i', 7, 'S'); doc.text(T(`+ ${p.more} more part(s), see Annex`), 40, base); return; }
+  const cellTxt = (txt, x0, x1, base, center, key) => { if (txt === '' || txt == null) return; const f = fit(String(txt), x1 - x0 - 3, 'n', 9, 6);   /* v4.5.8: was 7.4 */ font('n', f.z, 'V'); doc.text(f.txt, center ? (x0 + x1) / 2 : x0 + 1.5, base, center ? { align: 'center' } : {}); if (f.cut) over.push(key); };
+  rowsOf(V.used, 'used').forEach((p, i) => { const base = 494.4 + i * 15; if (p.more) { font('i', 8, 'S'); doc.text(T(lang === 'fr' ? `+ ${p.more} autre(s) pièce(s), voir annexe` : `+ ${p.more} more part(s), see Annex`), 40, base); return; }
     cellTxt(p.name, 38, 122.8, base, false, 'used'); cellTxt(p.pn, 122.8, 207.6, base, false, 'used'); cellTxt(String(p.qty), 207.6, 229.6, base, true, 'used'); cellTxt(p.notes, 229.6, 293.6, base, false, 'used'); });
-  rowsOf(V.req, 'req').forEach((p, i) => { const base = 494.4 + i * 15; if (p.more) { font('i', 7, 'S'); doc.text(T(`+ ${p.more} more part(s), see Annex`), 316, base); return; }
+  rowsOf(V.req, 'req').forEach((p, i) => { const base = 494.4 + i * 15; if (p.more) { font('i', 8, 'S'); doc.text(T(lang === 'fr' ? `+ ${p.more} autre(s) pièce(s), voir annexe` : `+ ${p.more} more part(s), see Annex`), 316, base); return; }
     cellTxt(p.name, 313.6, 398.5, base, false, 'req'); cellTxt(p.pn, 398.5, 483.3, base, false, 'req'); cellTxt(String(p.qty), 483.3, 505.3, base, true, 'req');
     if (p.pri) tick([p.pri === 'urgent' ? 508.6 : 538.6, 488.3 + i * 15], 6.4); });
-  tick(SR_X.out[V.out]); tick(SR_X.fu[V.fu]); put('pending', V.pending, { annex: 'pending' }); para('remarks', V.remarks, 'remarks');
+  tick(CX.out[V.out]); tick(CX.fu[V.fu]); put('pending', V.pending, { annex: 'pending' }); para('remarks', V.remarks, 'remarks');
   /* signatures */
   put('cName', V.cName); put('eName', V.eName); put('cTitle', V.cTitle); put('eTitle', V.eTitle); put('cDate', V.cDate); put('eDate', V.eDate);
   const sig = async (data, x0, x1) => { if (!data) return; const z = await imgSize(data); if (z) { const bw = x1 - x0 - 16, bh = 40, k = Math.min(bw / z.w, bh / z.h); const w = z.w * k, h = z.h * k; doc.addImage(data, 'PNG', (x0 + x1) / 2 - w / 2, 721 + (48 - h) / 2, w, h); } };
@@ -5436,37 +5492,39 @@ async function buildReportPdf(r) {
   const ov = [...new Set(over)];
   if (ov.length || imgs.length) {
     doc.addPage(); const M = 26, CWd = PW - 2 * M; let y = 24;
-    stroke('N', 1.2); doc.rect(M, 18, CWd, 34, 'S'); font('b', 13, 'N'); doc.text('SERVICE REPORT - ANNEX', M + 10, 40); font('n', 7.5, 'S'); doc.text(T([r.no, s.client, [s.model, s.serial && 'SN ' + s.serial].filter(Boolean).join(' '), pdfDMY(r.date)].filter(Boolean).join('  |  ')), PW - M - 10, 39, { align: 'right' });
+    stroke('N', 1.2); doc.rect(M, 18, CWd, 34, 'S'); font('b', 15, 'N'); doc.text(L('SERVICE REPORT - ANNEX'), M + 10, 40); font('n', 9, 'S'); doc.text(T([r.no, s.client, [s.model, s.serial && 'SN ' + s.serial].filter(Boolean).join(' '), pdfDMY(r.date)].filter(Boolean).join('  |  ')), PW - M - 10, 39, { align: 'right' });
     y = 66;
     const ensure = h => { if (y + h > PH - 46) { doc.addPage(); y = 30; } };
-    const head = t => { ensure(40); fill('R'); doc.rect(M, y, 3, 10, 'F'); font('b', 8.5, 'N'); doc.text(T(t), M + 8, y + 8.2); stroke('N', 1.1); doc.line(M, y + 12, PW - M, y + 12); y += 20; };
-    const block = (t, txt) => { head(t); const ls = doc.splitTextToSize(T(txt), CWd - 6); for (const ln of ls) { ensure(12); font('n', 8.5, 'V'); doc.text(ln, M + 3, y + 7); y += 11; } y += 10; };
+    const head = t => { ensure(40); fill('R'); doc.rect(M, y, 3, 10, 'F'); font('b', 11, 'N'); doc.text(T(L(t)), M + 8, y + 9); stroke('N', 1.1); doc.line(M, y + 12, PW - M, y + 12); y += 20; };
+    const block = (t, txt) => { head(t); const ls = doc.splitTextToSize(T(txt), CWd - 6); for (const ln of ls) { ensure(15); font('n', 11, 'V'); doc.text(ln, M + 3, y + 9); y += 14; } y += 10; };
     if (ov.includes('fault')) block('4. REPORTED FAULT / ERROR CODE (continued)', V.fault);
     if (ov.includes('diagnosis')) block('4. DIAGNOSIS / ROOT CAUSE (continued)', V.diagnosis);
     if (ov.includes('work')) block('5. WORK PERFORMED (continued)', V.work);
-    const ptable = (t, list, req) => { head(t); font('b', 7.5, 'N'); doc.text('#', M + 3, y + 7); doc.text('Part Name', M + 18, y + 7); doc.text('Part No.', M + 290, y + 7); doc.text('Qty', M + 400, y + 7); doc.text(req ? 'Priority' : 'Notes', M + 430, y + 7); y += 12;
-      list.forEach((p, i) => { ensure(12); font('n', 8, 'V'); doc.text(String(i + 1), M + 3, y + 7); doc.text(T(p.name), M + 18, y + 7, { maxWidth: 265 }); doc.text(T(p.pn), M + 290, y + 7, { maxWidth: 105 }); doc.text(String(p.qty), M + 400, y + 7); doc.text(T(req ? (p.pri === 'urgent' ? 'Urgent' : p.pri === 'normal' ? 'Normal' : '') : p.notes), M + 430, y + 7, { maxWidth: CWd - 432 }); stroke('G', 0.4); doc.line(M, y + 10, PW - M, y + 10); y += 12; }); y += 10; };
+    const ptable = (t, list, req) => { head(t); font('b', 9.5, 'N'); doc.text('#', M + 3, y + 7); doc.text(L('Part Name'), M + 18, y + 7); doc.text(L('Part No.'), M + 290, y + 7); doc.text(L('Qty'), M + 400, y + 7); doc.text(req ? L('Priority') : L('Notes'), M + 430, y + 7); y += 14;
+      list.forEach((p, i) => { ensure(15); font('n', 10.5, 'V'); doc.text(String(i + 1), M + 3, y + 8); doc.text(T(p.name), M + 18, y + 8, { maxWidth: 265 }); doc.text(T(p.pn), M + 290, y + 8, { maxWidth: 105 }); doc.text(String(p.qty), M + 400, y + 8); doc.text(T(req ? (p.pri === 'urgent' ? L('Urgent') : p.pri === 'normal' ? L('Normal') : '') : p.notes), M + 430, y + 8, { maxWidth: CWd - 432 }); stroke('G', 0.4); doc.line(M, y + 12, PW - M, y + 12); y += 15; }); y += 10; };
     if (ov.includes('used')) ptable('6. REPLACED PARTS (all)', V.used, false);
     if (ov.includes('req')) ptable('7. REQUIRED PARTS (all)', V.req, true);
     if (ov.includes('pending')) block('8. PENDING ACTION (continued)', V.pending);
     if (ov.includes('remarks')) block('8. REMARKS & RECOMMENDATIONS (continued)', V.remarks);
-    if (imgs.length) { head('PHOTOS'); const g = 10, cw = (CWd - g) / 2, ch = cw * 0.75;
+    if (imgs.length) { head(L('PHOTOS')); const g = 10, cw = (CWd - g) / 2, ch = cw * 0.75;
       imgs.forEach((im, i) => { const c = i % 2; if (c === 0) ensure(ch + g); const x = M + c * (cw + g); const k = Math.min(cw / im.z.w, ch / im.z.h), w = im.z.w * k, h = im.z.h * k;
         doc.setFillColor(244, 244, 246); doc.rect(x, y, cw, ch, 'F'); doc.addImage(im.d, 'JPEG', x + (cw - w) / 2, y + (ch - h) / 2, w, h, undefined, 'FAST'); if (c === 1 || i === imgs.length - 1) y += ch + g; }); }
   }
-  const n = doc.getNumberOfPages(); if (n > 1) for (let i = 1; i <= n; i++) { doc.setPage(i); font('n', 5.9, 'S'); doc.text(T(`${r.no}  |  Page ${i} of ${n}`), PW - 26, 794, { align: 'right' }); if (i > 1) { stroke('R', 0.8); doc.line(26, 787, PW - 26, 787); doc.text('Form TMSP-SR-01  |  Rev. 02', 26, 794); } }
+  const n = doc.getNumberOfPages(); if (n > 1) for (let i = 1; i <= n; i++) { doc.setPage(i); font('n', 7.5, 'S'); doc.text(T(lang === 'fr' ? `${r.no}  |  Page ${i} sur ${n}` : `${r.no}  |  Page ${i} of ${n}`), PW - 26, 794, { align: 'right' }); if (i > 1) { stroke('R', 0.8); doc.line(26, 787, PW - 26, 787); doc.text('Form TMSP-SR-01  |  Rev. 02', 26, 794); } }
   return doc.output('blob');
 }
 const reportPdfName = r => `${r.no}_${((r.snap || {}).client || 'client').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24)}_${((r.snap || {}).model || 'machine').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20)}.pdf`;
-async function shareReportPdf(r) {
+async function shareReportPdf(r0) {
+  const P = await rptPrepare(r0, 'share'); if (!P) return; const r = P.report; await new Promise(z => setTimeout(z, 350));
   toast('Preparing PDF…');
-  let blob; try { blob = await buildReportPdf(r); } catch (e) { console.error(e); return toast('Could not build the PDF (library not loaded?)', 'warn'); }
+  let blob; try { blob = await buildReportPdf(r, P.lang); } catch (e) { console.error(e); return toast('Could not build the PDF (library not loaded?)', 'warn'); }
   const name = reportPdfName(r);
   try { const file = new File([blob], name, { type: 'application/pdf' }); if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: r.no, text: `${r.no} - ${(r.snap || {}).client || ''}` }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
   download(name, blob); toast('PDF saved');
 }
-async function previewReportPdf(r) {
-  toast('Preparing PDF…'); let blob; try { blob = await buildReportPdf(r); } catch (e) { console.error(e); return toast('Could not build the PDF', 'warn'); }
+async function previewReportPdf(r0) {
+  const P = await rptPrepare(r0, 'preview'); if (!P) return; const r = P.report; await new Promise(z => setTimeout(z, 350));
+  toast('Preparing PDF…'); let blob; try { blob = await buildReportPdf(r, P.lang); } catch (e) { console.error(e); return toast('Could not build the PDF', 'warn'); }
   const url = URL.createObjectURL(blob); const v = $('#viewer'); document.getElementById('toast').className = '';
   v.innerHTML = `<button class="x" aria-label="Close">${icon('x')}</button><iframe src="${url}" title="${esc(r.no)}"></iframe>`; v.classList.add('show');
   v.querySelector('.x').onclick = () => { v.classList.remove('show'); v.innerHTML = ''; URL.revokeObjectURL(url); };
@@ -5973,6 +6031,183 @@ const PWA = (() => {
   return { init, settingsHTML, bindSettings, check, applyUpdate, state: st, standalone };
 })();
 window.PWA = PWA;
+/* ===================== v4.5.8 — service report: search by site / serial / client, bigger PDF font, English / French output ===================== */
+const rptFold = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function rptSearchText(r) {
+  const s = r.snap || {}, c = (r.clientId && clientById(r.clientId)) || {}, m = (r.machineId && machineById(r.machineId)) || {}, t = (r.tripId && tripById(r.tripId)) || {};
+  return rptFold([r.no, s.client, c.name, s.city, s.country, s.address, c.city, c.address, c.country, r.dept, m.dept, t.site,
+    s.serial, m.serial, s.model, m.model, r.fault, r.diagnosis, r.work, r.remarks, r.tripLabel, jobLabel(r.job), r.engineer,
+    ...(r.parts || []).map(p => p.name + ' ' + p.pn)].filter(Boolean).join(' | '));
+}
+reportsMatching = function (q, f) {
+  const words = rptFold(q).trim().split(/\s+/).filter(Boolean);
+  return reportsSorted(db.reports).filter(r => (f === 'draft' ? !r.final : f === 'final' ? r.final : true) && (!words.length || (() => { const h = rptSearchText(r); return words.every(w => h.includes(w)); })()));
+};
+const rptLang = () => db.settings.reportOutLang === 'fr' ? 'fr' : 'en';
+const RPT_FR = {
+  'Service Department': 'Service technique', 'SERVICE REPORT': "RAPPORT D'INTERVENTION", 'Field Service & Maintenance Record': 'Fiche d\u2019intervention et de maintenance',
+  'Report No.': 'N\u00b0 de rapport', 'Date of Visit': 'Date de visite', 'Visit No.': 'N\u00b0 de visite',
+  '1.  CUSTOMER INFORMATION': '1.  INFORMATIONS CLIENT', 'Customer / Hospital': 'Client / H\u00f4pital', 'Department': 'Service', 'Address': 'Adresse', 'City / Country': 'Ville / Pays', 'Contact Person': 'Personne \u00e0 contacter', 'Mobile': "Téléphone mobile", 'E-mail': 'E-mail',
+  '2.  SYSTEM INFORMATION': '2.  INFORMATIONS SYST\u00c8ME', 'Modality:': 'Modalit\u00e9 :', 'MRI': 'IRM', 'Ultrasound': '\u00c9chographie', 'Angio / Cath Lab': "Angiographie / cathétérisme", 'X-Ray': 'Rayons X', 'Other:': 'Autre :',
+  'System Model': 'Mod\u00e8le du syst\u00e8me', 'Serial No.': 'N\u00b0 de s\u00e9rie', 'Software Version': 'Version logicielle', 'Installation Date': "Date d'installation",
+  'Coverage': 'Couverture', 'Warranty': 'Garantie', 'Service Contract': 'Contrat de maintenance', 'Billable / Chargeable': 'Facturable', 'Contract No.': 'N\u00b0 de contrat', 'Slice / Tube Counter': 'Compteur coupes / tube', 'Helium Level / Heat Exchanger Meter': '\u00c9changeur thermique / niveau h\u00e9lium',
+  '3.  SERVICE CALL DETAILS': "3.  D\u00c9TAILS DE L'INTERVENTION", 'Call Type:': "Type d'intervention :", 'Corrective (Breakdown)': 'Corrective (panne)', 'Preventive Maintenance': 'Maintenance pr\u00e9ventive', 'Installation': 'Installation', 'Application': 'Application', 'Inspection': 'Inspection',
+  'System Status on Arrival:': "\u00c9tat du syst\u00e8me \u00e0 l'arriv\u00e9e :", 'Down': '\u00c0 l\u2019arr\u00eat', 'Partially Operational': "Partiellement opérationnel", 'Operational': 'Op\u00e9rationnel',
+  '4.  FAULT DESCRIPTION & DIAGNOSIS': '4.  DESCRIPTION DE LA PANNE ET DIAGNOSTIC', 'Reported Fault / Error Code (as reported by customer)': "Panne / code d'erreur signal\u00e9 (par le client)", 'Diagnosis / Root Cause (engineer findings)': "Diagnostic / cause racine (constats de l'ing\u00e9nieur)",
+  '5.  WORK PERFORMED': '5.  TRAVAUX EFFECTU\u00c9S', 'Actions taken, adjustments, calibrations, tests and QA checks performed': 'Actions men\u00e9es, r\u00e9glages, calibrages, tests et contr\u00f4les qualit\u00e9 effectu\u00e9s',
+  '6.  REPLACED PARTS': '6.  PI\u00c8CES REMPLAC\u00c9ES', 'Part Name': 'D\u00e9signation', 'Part No.': 'R\u00e9f\u00e9rence', 'Qty': 'Qt\u00e9', 'Notes': 'Notes',
+  '7.  REQUIRED PARTS': '7.  PI\u00c8CES REQUISES', 'Priority': 'Priorit\u00e9', 'Urgent': 'Urgent', 'Normal': 'Normale',
+  '8.  SERVICE OUTCOME & FOLLOW-UP': '8.  R\u00c9SULTAT ET SUIVI', 'Status after Service:': 'Statut apr\u00e8s intervention :', 'Fully Operational': 'Pleinement op\u00e9rationnel', 'Down: Awaiting Parts': "À l'arrêt – en attente de pièces", 'Down: Further Visit Required': "À l'arrêt – à revoir",
+  'Follow-up Required': 'Suivi requis', 'Yes': 'Oui', 'No': 'Non', 'Pending Action': 'Action en attente', 'Remarks & Recommendations to Customer': 'Remarques et recommandations au client',
+  'Name': 'Nom', 'Title': 'Fonction', 'Signature & Stamp': 'Signature et cachet', 'Date': 'Date',
+  'CUSTOMER REPRESENTATIVE': 'REPR\u00c9SENTANT DU CLIENT', 'SERVICE ENGINEER': 'ING\u00c9NIEUR SERVICE',
+  'SERVICE REPORT - ANNEX': "RAPPORT D'INTERVENTION - ANNEXE", 'PHOTOS': 'PHOTOS',
+  '4. REPORTED FAULT / ERROR CODE (continued)': "4. PANNE / CODE D'ERREUR SIGNAL\u00c9 (suite)", '4. DIAGNOSIS / ROOT CAUSE (continued)': '4. DIAGNOSTIC / CAUSE RACINE (suite)', '5. WORK PERFORMED (continued)': '5. TRAVAUX EFFECTU\u00c9S (suite)',
+  '6. REPLACED PARTS (all)': '6. PI\u00c8CES REMPLAC\u00c9ES (toutes)', '7. REQUIRED PARTS (all)': '7. PI\u00c8CES REQUISES (toutes)', '8. PENDING ACTION (continued)': '8. ACTION EN ATTENTE (suite)', '8. REMARKS & RECOMMENDATIONS (continued)': '8. REMARQUES ET RECOMMANDATIONS (suite)'
+};
+const RPT_TXT = [['dept', 'Department'], ['jobOther', 'Call type (other)'], ['fault', 'Reported fault'], ['diagnosis', 'Diagnosis'], ['work', 'Work performed'], ['pending', 'Pending action'], ['remarks', 'Remarks'], ['engineerTitle', 'Engineer title'], ['signClientTitle', 'Customer title']];
+function rptFields(r) {
+  const o = {};
+  for (const [k] of RPT_TXT) { const v = String(r[k] == null ? '' : r[k]).trim(); if (v) o[k] = v; }
+  (r.parts || []).forEach(p => { if (String(p.name || '').trim()) o['pn:' + p.id] = String(p.name).trim(); if (!p.required && String(p.notes || '').trim()) o['pt:' + p.id] = String(p.notes).trim(); });
+  (r.photos || []).forEach(p => { if (String(p.caption || '').trim()) o['pc:' + p.id] = String(p.caption).trim(); });
+  return o;
+}
+function rptHash(o) { const s = JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]])); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '-' + s.length; }
+const rptCacheOk = r => { const c = r.fr; return !!(c && c.fields && c.sourceHash === rptHash(rptFields(r))); };
+async function rptFetch(url, ms = 15000) {
+  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
+  try { const res = await fetch(url, { signal: ac.signal }); if (!res.ok) throw new Error('HTTP ' + res.status); return await res.json(); } finally { clearTimeout(t); }
+}
+async function rptGoogle(text) {
+  const j = await rptFetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fr&dt=t&q=' + encodeURIComponent(text));
+  const out = (j && j[0] || []).map(x => x && x[0] || '').join(''); if (!out.trim()) throw new Error('empty'); return out;
+}
+function rptDecode(v) {
+  return String(v == null ? '' : v).replace(/&#(x[0-9a-f]+|\d+);/gi, (m, n) => { const c = n[0].toLowerCase() === 'x' ? parseInt(n.slice(1), 16) : parseInt(n, 10); try { return String.fromCodePoint(c); } catch (e) { return m; } })
+    .replace(/&(quot|apos|lt|gt|nbsp);/gi, (m, n) => ({ quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }[n.toLowerCase()])).replace(/&amp;/gi, '&');
+}
+/* false when a translation adds numbering, numbers, lines or a lot of text that the source does not have */
+function rptPlausible(src, out) {
+  const a = String(src || '').trim(), b = String(out || '').trim();
+  if (!b) return false;
+  const left = (a.match(/\d+/g) || []).slice();
+  for (const n of (b.match(/\d+/g) || [])) { const i = left.indexOf(n); if (i < 0) return false; left.splice(i, 1); }
+  const al = a.split('\n').filter(l => l.trim()), bl = b.split('\n').filter(l => l.trim());
+  if (bl.length > Math.max(1, al.length)) return false;
+  const marker = l => /^\s*(?:\d+\s*[.):-]|[-*•–]\s*)/.test(l);
+  for (let i = 0; i < bl.length; i++) { if (marker(bl[i]) && !marker(al[i] || '')) return false; }
+  if (b.length > Math.max(a.length * 1.8 + 8, a.length + 20)) return false;
+  const words = t => t.split(/\s+/).filter(Boolean).length;
+  if (words(b) > words(a) * 2 + 3) return false;
+  if (/MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE PAIR/i.test(b)) return false;
+  if (/<\/?[a-z][^>]*>/i.test(b) && !/<\/?[a-z][^>]*>/i.test(a)) return false;
+  return true;
+}
+async function rptMyMemory(text) {
+  /* each field separately, and each of its lines on its own, so MyMemory cannot mix neighbouring text */
+  const lines = []; 
+  for (const line of text.split('\n')) {
+    const chunks = []; let cur = '';
+    for (const w of line.split(/(\s+)/)) { if (new TextEncoder().encode(cur + w).length > 450 && cur) { chunks.push(cur); cur = ''; } cur += w; }
+    chunks.push(cur);
+    let joined = '';
+    for (const c of chunks) {
+      if (!c.trim()) { joined += c; continue; }
+      const q = c.trim();
+      const j = await rptFetch('https://api.mymemory.translated.net/get?langpair=en%7Cfr&q=' + encodeURIComponent(q));
+      if (!j || +j.responseStatus !== 200 || !j.responseData || !j.responseData.translatedText) throw new Error('mymemory');
+      const clean = v => { let t = rptDecode(v).replace(/\r/g, '').trim(); if (/[:：]$/.test(t) && !/[:：]$/.test(q)) t = t.replace(/\s*[:：]$/, ''); return t; };
+      const matches = Array.isArray(j.matches) ? j.matches : [];
+      const norm = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const primary = clean(j.responseData.translatedText);
+      const source = matches.find(m => clean(m.translation) === primary);
+      const exactMT = matches.find(m => (m['created-by'] === 'MT!' || /machine translation/i.test(String(m.reference || ''))) && norm(m.segment) === norm(q) && m.translation);
+      /* MyMemory's first answer can come from a different stored sentence: prefer a machine translation of exactly this text in that case */
+      const candidates = [];
+      if (exactMT && (!source || norm(source.segment) !== norm(q))) candidates.push(clean(exactMT.translation));
+      candidates.push(primary);
+      matches.forEach(m => { if (m.translation && norm(m.segment) === norm(q)) candidates.push(clean(m.translation)); });
+      const good = candidates.find(t => t && rptPlausible(q, t));
+      if (!good) return text;
+      joined += c.match(/^\s*/)[0] + good + c.match(/\s*$/)[0];
+    }
+    lines.push(joined);
+  }
+  return lines.join('\n');
+}
+async function rptTranslateAll(fields) {
+  const keys = Object.keys(fields), res = {}; let via = '';
+  const one = async txt => { try { const t = await rptGoogle(txt); via = via || 'Google Translate'; return t; } catch (e) { const t = await rptMyMemory(txt); via = via.indexOf('Google') === 0 ? 'Google Translate + MyMemory' : 'MyMemory'; return t; } };
+  let i = 0;
+  const worker = async () => { while (i < keys.length) { const k = keys[i++]; let tr = (await one(fields[k])).replace(/\r/g, '').trim(); if (/[:：]$/.test(tr) && !/[:：]$/.test(fields[k].trim())) tr = tr.replace(/\s*[:：]$/, ''); res[k] = rptPlausible(fields[k], tr) ? tr : fields[k]; } };
+  await Promise.all([worker(), worker(), worker()]);
+  return { fields: res, via };
+}
+function rptFrenchCopy(r) {
+  const c = r.fr && r.fr.fields || {}; const o = { ...r, parts: (r.parts || []).map(p => ({ ...p })), photos: (r.photos || []).map(p => ({ ...p })) };
+  for (const [k] of RPT_TXT) if (c[k] != null && String(c[k]).trim()) o[k] = c[k];
+  o.parts.forEach(p => { if (c['pn:' + p.id]) p.name = c['pn:' + p.id]; if (c['pt:' + p.id]) p.notes = c['pt:' + p.id]; });
+  o.photos.forEach(p => { if (c['pc:' + p.id]) p.caption = c['pc:' + p.id]; });
+  return o;
+}
+function rptPrepare(r, action) {
+  return new Promise(resolve => {
+    let done = false; const finish = v => { if (done) return; done = true; resolve(v); };
+    const langStep = () => {
+      const cur = rptLang();
+      openSheet({ title: action === 'share' ? 'Share / Save PDF' : 'Preview PDF', left: { label: 'Cancel', fn: () => { closeSheet(); finish(null); } },
+        body: '<div class="ghead">Report language</div><div class="group">'
+          + '<button class="row tap" data-lang="en"><span class="body"><div class="t">English</div><div class="st">As written</div></span>' + (cur === 'en' ? icon('check', 's') : '') + '</button>'
+          + '<button class="row tap" data-lang="fr"><span class="body"><div class="t">Fran\u00e7ais</div><div class="st">Labels and your text in French \u2014 review and edit before the PDF</div></span>' + (cur === 'fr' ? icon('check', 's') : '') + '</button></div>'
+          + '<div class="foot">Your choice is remembered for next time. Your original English entries are never changed.</div>',
+        onClose: () => finish(null),
+        onMount: b => $$('[data-lang]', b).forEach(x => x.onclick = () => {
+          const lang = x.dataset.lang; db.settings.reportOutLang = lang; save();
+          sheetOnClose = null; closeSheet();
+          if (lang === 'en') return finish({ lang: 'en', report: r });
+          setTimeout(() => frStep(), 320);
+        }) });
+    };
+    const offlineStep = why => {
+      openSheet({ title: 'French translation', left: { label: 'Cancel', fn: () => { closeSheet(); finish(null); } },
+        body: '<div class="card" style="padding:14px"><b>' + esc(why) + '</b><p class="muted" style="margin:8px 0 0">No saved French translation matches this report. You can still make the PDF with French labels and your text left in English, or cancel and try again when online.</p></div>'
+          + '<div style="margin-top:16px;display:grid;gap:10px"><button class="btn" id="fr-lbl">French labels, my text in English</button><button class="btn gray" id="fr-cancel">Cancel</button></div>',
+        onClose: () => finish(null),
+        onMount: b => { $('#fr-lbl', b).onclick = () => { sheetOnClose = null; closeSheet(); finish({ lang: 'fr', report: r }); }; $('#fr-cancel', b).onclick = () => { closeSheet(); finish(null); }; } });
+    };
+    const previewStep = note => {
+      const src = rptFields(r); const keys = Object.keys(src); const c = (r.fr && r.fr.fields) || {};
+      const label = k => { const f = RPT_TXT.find(x => x[0] === k); if (f) return f[1]; const p = (r.parts || []).find(p => 'pn:' + p.id === k || 'pt:' + p.id === k); if (p) return (k.indexOf('pn:') === 0 ? 'Part: ' : 'Part notes: ') + p.name; return 'Photo caption'; };
+      openSheet({ title: 'French preview', left: { label: 'Cancel', fn: () => { closeSheet(); finish(null); } }, right: { label: 'Continue', fn: () => {} },
+        body: '<div class="foot" style="padding-top:0">' + esc(note) + ' Check the French text and correct anything before the PDF is made. Your corrections are saved for next time; the English original stays unchanged.</div>'
+          + (keys.length ? keys.map(k => '<div class="ghead">' + esc(label(k)) + '</div><div class="group"><div class="row"><span class="body"><div class="st" style="white-space:pre-wrap">EN: ' + esc(src[k]) + '</div></div></div><div class="field stack"><textarea data-fr="' + esc(k) + '" rows="' + Math.min(8, Math.max(2, String(c[k] || src[k]).split('\n').length + 1)) + '" style="width:100%">' + esc(c[k] != null ? c[k] : src[k]) + '</textarea></div></div>').join('') : '<div class="card"><div class="empty">No free text in this report. Only the form labels will be in French.</div></div>'),
+        onClose: () => finish(null),
+        onMount: b => {
+          $('#sheet-primary').onclick = () => {
+            const fields = { ...((r.fr && r.fr.fields) || {}) };
+            $$('[data-fr]', b).forEach(t => { fields[t.dataset.fr] = t.value; });
+            r.fr = { ...(r.fr || {}), sourceHash: rptHash(src), fields, savedAt: new Date().toISOString() }; save();
+            sheetOnClose = null; closeSheet(); finish({ lang: 'fr', report: rptFrenchCopy(r) });
+          };
+        } });
+    };
+    const frStep = async () => {
+      const src = rptFields(r);
+      if (rptCacheOk(r)) return previewStep('Saved French translation.');
+      if (!Object.keys(src).length) { r.fr = { sourceHash: rptHash(src), fields: {}, savedAt: new Date().toISOString() }; save(); return previewStep(''); }
+      if (navigator.onLine === false) return offlineStep('You are offline.');
+      toast('Translating to French\u2026');
+      try {
+        const t = await rptTranslateAll(src);
+        r.fr = { sourceHash: rptHash(src), fields: { ...t.fields }, via: t.via, savedAt: new Date().toISOString() }; save();
+        previewStep('Translated with ' + t.via + '.');
+      } catch (e) { console.warn('translate', e); offlineStep('The translation service could not be reached.'); }
+    };
+    langStep();
+  });
+}
+
 </script>
 </body>
 </html>
